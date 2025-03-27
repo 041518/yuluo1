@@ -3926,6 +3926,7 @@ async function onImageSwiped({ message, element, direction }) {
     }
 
     const currentIndex = swipes.indexOf(message.extra.image);
+    const canGenerate = !!message.extra.title;
 
     if (currentIndex === -1) {
         console.warn('Current image not found in the swipes');
@@ -3941,8 +3942,17 @@ async function onImageSwiped({ message, element, direction }) {
         appendMediaToMessage(message, element, false);
     }
 
+    // Wrap around at the end if the image is missing a prompt
+    if (direction === 'right' && !canGenerate) {
+        const newIndex = currentIndex === swipes.length - 1 ? 0 : currentIndex + 1;
+        message.extra.image = swipes[newIndex];
+
+        // Update the image in the message
+        appendMediaToMessage(message, element, false);
+    }
+
     // Switch to next image or generate a new one if at the end
-    if (direction === 'right') {
+    if (direction === 'right' && canGenerate) {
         const newIndex = currentIndex === swipes.length - 1 ? swipes.length : currentIndex + 1;
 
         if (newIndex === swipes.length) {
