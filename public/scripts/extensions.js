@@ -189,6 +189,7 @@ export const extension_settings = {
     /** @type {import('./char-data.js').RegexScriptData[]} */
     regex: [],
     character_allowed_regex: [],
+    preset_allowed_regex: {},
     tts: {},
     sd: {
         prompts: {},

@@ -1,3 +1,7 @@
+.regex_settings [hidden] {
+    display: none !important;
+}
+
 .regex_settings .menu_button {
     width: fit-content;
     display: flex;
@@ -35,7 +39,15 @@
     display: none;
 }
 
+#preset_scripts_block .move_to_preset {
+    display: none;
+}
+
 #scoped_scripts_block:not(:has(#regex_scoped_toggle:checked)) {
+    opacity: 0.5;
+}
+
+#preset_scripts_block:not(:has(#regex_preset_toggle:checked)) {
     opacity: 0.5;
 }
 
@@ -137,12 +149,17 @@ input.enable_scoped {
 }
 
 .regex_settings .regex_bulk_operations,
-.regex_settings .regex_bulk_checkbox {
+.regex_settings .regex_bulk_checkbox,
+.regex_settings .regex_bulk_operations_hr {
     display: none;
 }
 
 .regex_settings:has(#regex_bulk_edit:checked) .regex_bulk_operations {
     display: flex;
+}
+
+.regex_settings:has(#regex_bulk_edit:checked) .regex_bulk_operations_hr {
+    display: block;
 }
 
 .regex_settings:has(#regex_bulk_edit:checked) .regex_bulk_checkbox {

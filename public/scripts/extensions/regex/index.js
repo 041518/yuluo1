@@ -1,4 +1,5 @@
-import { characters, eventSource, event_types, getCurrentChatId, reloadCurrentChat, saveSettingsDebounced, this_chid } from '../../../script.js';
+import { characters, eventSource, event_types, getCurrentChatId, reloadCurrentChat, saveSettingsDebounced, this_chid, main_api } from '../../../script.js';
+import { getPresetManager } from '../../preset-manager.js';
 import { extension_settings, renderExtensionTemplateAsync, writeExtensionField } from '../../extensions.js';
 import { selected_group } from '../../group-chats.js';
 import { callGenericPopup, POPUP_TYPE } from '../../popup.js';
@@ -8,24 +9,11 @@ import { commonEnumProviders, enumIcons } from '../../slash-commands/SlashComman
 import { SlashCommandEnumValue, enumTypes } from '../../slash-commands/SlashCommandEnumValue.js';
 import { SlashCommandParser } from '../../slash-commands/SlashCommandParser.js';
 import { download, equalsIgnoreCaseAndAccents, getFileText, getSortableDelay, isFalseBoolean, isTrueBoolean, regexFromString, setInfoBlock, uuidv4 } from '../../utils.js';
-import { regex_placement, runRegexScript, substitute_find_regex } from './engine.js';
+import { getPresetName, getRegexScripts, getScriptsByType, regex_placement, runRegexScript, scriptTypes, substitute_find_regex } from './engine.js';
 import { t } from '../../i18n.js';
 import { accountStorage } from '../../util/AccountStorage.js';
 
 const sanitizeFileName = name => name.replace(/[\s.<>:"/\\|?*\x00-\x1F\x7F]/g, '_').toLowerCase();
-
-/**
- * @typedef {import('../../char-data.js').RegexScriptData} RegexScript
- */
-
-/**
- * Retrieves the list of regex scripts by combining the scripts from the extension settings and the character data
- *
- * @return {RegexScript[]} An array of regex scripts, where each script is an object containing the necessary information.
- */
-export function getRegexScripts() {
-    return [...(extension_settings.regex ?? []), ...(characters[this_chid]?.data?.extensions?.regex_scripts ?? [])];
-}
 
 /**
  * Toggle the icon for the "select all" checkbox in the regex settings.
@@ -39,16 +27,35 @@ function setToggleAllIcon(allAreChecked) {
     selectAllIcon.toggleClass('fa-minus', allAreChecked);
 }
 
+function hideOrShowElement(element, show) {
+    if (show && element.attr('hidden') !== undefined) {
+        element.removeAttr('hidden');
+    }
+    if (!show) {
+        element.attr('hidden', '');
+    }
+}
+
+function setMoveButtonsVisibility() {
+    const hasGlobalScripts = $('#saved_regex_scripts .regex-script-label:has(.regex_bulk_checkbox:checked)').length > 0;
+    const hasScopedScripts = $('#saved_scoped_scripts .regex-script-label:has(.regex_bulk_checkbox:checked)').length > 0;
+    const hasPresetScripts = $('#saved_preset_scripts .regex-script-label:has(.regex_bulk_checkbox:checked)').length > 0;
+    hideOrShowElement($('#bulk_regex_move_to_global'), hasScopedScripts || hasPresetScripts);
+    hideOrShowElement($('#bulk_regex_move_to_scoped'), hasGlobalScripts || hasPresetScripts);
+    hideOrShowElement($('#bulk_regex_move_to_preset'), hasGlobalScripts || hasScopedScripts);
+}
+
 /**
  * Saves a regex script to the extension settings or character data.
  * @param {import('../../char-data.js').RegexScriptData} regexScript
  * @param {number} existingScriptIndex Index of the existing script
- * @param {boolean} isScoped Is the script scoped to a character?
+ * @param {number} scriptType Is the script scoped to a character?
+ * @param {boolean} [saveSettings=true] Whether to save the settings immediately
  * @returns {Promise<void>}
  */
-async function saveRegexScript(regexScript, existingScriptIndex, isScoped) {
+async function saveRegexScript(regexScript, existingScriptIndex, scriptType, saveSettings = true) {
     // If not editing
-    const array = (isScoped ? characters[this_chid]?.data?.extensions?.regex_scripts : extension_settings.regex) ?? [];
+    const array = getScriptsByType(scriptType);
 
     // Assign a UUID if it doesn't exist
     if (!regexScript.id) {
@@ -77,7 +84,7 @@ async function saveRegexScript(regexScript, existingScriptIndex, isScoped) {
         array.push(regexScript);
     }
 
-    if (isScoped) {
+    if (scriptType === scriptTypes.SCOPED) {
         await writeExtensionField(this_chid, 'regex_scripts', array);
 
         // Add the character to the allowed list
@@ -86,35 +93,66 @@ async function saveRegexScript(regexScript, existingScriptIndex, isScoped) {
         }
     }
 
-    saveSettingsDebounced();
-    await loadRegexScripts();
+    if (scriptType === scriptTypes.PRESET) {
+        const presetManager = getPresetManager();
+        await presetManager.writePresetExtensionField({ path: 'regex_scripts', value: array });
 
-    // Reload the current chat to undo previous markdown
-    const currentChatId = getCurrentChatId();
-    if (currentChatId !== undefined && currentChatId !== null) {
-        await reloadCurrentChat();
+        // Add the preset to the allowed list
+
+        const presetName = getPresetName();
+        if (!extension_settings.preset_allowed_regex[main_api].includes(presetName)) {
+            extension_settings.preset_allowed_regex[main_api].push(presetName);
+        }
+    }
+
+    if (saveSettings) {
+        saveSettingsDebounced();
+        await loadRegexScripts();
+
+        // Reload the current chat to undo previous markdown
+        const currentChatId = getCurrentChatId();
+        if (currentChatId !== undefined && currentChatId !== null) {
+            await reloadCurrentChat();
+        }
     }
 }
 
-async function deleteRegexScript({ id, isScoped }) {
-    const array = (isScoped ? characters[this_chid]?.data?.extensions?.regex_scripts : extension_settings.regex) ?? [];
+async function deleteRegexScript({ id, scriptType, saveSettings = true }) {
+    const array = getScriptsByType(scriptType);
 
     const existingScriptIndex = array.findIndex((script) => script.id === id);
     if (!existingScriptIndex || existingScriptIndex !== -1) {
         array.splice(existingScriptIndex, 1);
 
-        if (isScoped) {
+        if (scriptType === scriptTypes.SCOPED) {
             await writeExtensionField(this_chid, 'regex_scripts', array);
         }
-
-        saveSettingsDebounced();
-        await loadRegexScripts();
+        if (scriptType === scriptTypes.PRESET) {
+            const presetManager = getPresetManager();
+            await presetManager.writePresetExtensionField({ path: 'regex_scripts', value: array });
+        }
+        if (saveSettings) {
+            saveSettingsDebounced();
+            await loadRegexScripts();
+        }
     }
+}
+
+async function moveRegexScript(script, toType, fromType = null, saveSettings = true) {
+    if (!fromType) {
+        fromType = getScriptType(script);
+    }
+    if (!toType || fromType === toType || fromType === -1) {
+        return;
+    }
+    await deleteRegexScript({ id: script.id, scriptType: fromType, saveSettings: false });
+    await saveRegexScript(script, -1, toType, saveSettings);
 }
 
 async function loadRegexScripts() {
     $('#saved_regex_scripts').empty();
     $('#saved_scoped_scripts').empty();
+    $('#saved_preset_scripts').empty();
     setToggleAllIcon(false);
 
     const scriptTemplate = $(await renderExtensionTemplateAsync('regex', 'scriptTemplate'));
@@ -123,13 +161,13 @@ async function loadRegexScripts() {
      * Renders a script to the UI.
      * @param {string} container Container to render the script to
      * @param {import('../../char-data.js').RegexScriptData} script Script data
-     * @param {boolean} isScoped Script is scoped to a character
+     * @param {number} scriptType Script is scoped to a character
      * @param {number} index Index of the script in the array
      */
-    function renderScript(container, script, isScoped, index) {
+    function renderScript(container, script, scriptType, index) {
         // Have to clone here
         const scriptHtml = scriptTemplate.clone();
-        const save = () => saveRegexScript(script, index, isScoped);
+        const save = () => saveRegexScript(script, index, scriptType);
 
         if (!script.id) {
             script.id = uuidv4();
@@ -149,7 +187,7 @@ async function loadRegexScripts() {
             scriptHtml.find('.disable_regex').prop('checked', false).trigger('input');
         });
         scriptHtml.find('.edit_existing_regex').on('click', async function () {
-            await onRegexEditorOpenClick(scriptHtml.attr('id'), isScoped);
+            await onRegexEditorOpenClick(scriptHtml.attr('id'), scriptType);
         });
         scriptHtml.find('.move_to_global').on('click', async function () {
             const confirm = await callGenericPopup(t`Are you sure you want to move this regex script to global?`, POPUP_TYPE.CONFIRM);
@@ -157,29 +195,29 @@ async function loadRegexScripts() {
             if (!confirm) {
                 return;
             }
-
-            await deleteRegexScript({ id: script.id, isScoped: true });
-            await saveRegexScript(script, -1, false);
+            await moveRegexScript(script, scriptTypes.GLOBAL, scriptType);
         });
         scriptHtml.find('.move_to_scoped').on('click', async function () {
             if (this_chid === undefined) {
                 toastr.error(t`No character selected.`);
                 return;
             }
-
             if (selected_group) {
                 toastr.error(t`Cannot edit scoped scripts in group chats.`);
                 return;
             }
-
             const confirm = await callGenericPopup(t`Are you sure you want to move this regex script to scoped?`, POPUP_TYPE.CONFIRM);
-
             if (!confirm) {
                 return;
             }
-
-            await deleteRegexScript({ id: script.id, isScoped: false });
-            await saveRegexScript(script, -1, true);
+            await moveRegexScript(script, scriptTypes.SCOPED, scriptType);
+        });
+        scriptHtml.find('.move_to_preset').on('click', async function () {
+            const confirm = await callGenericPopup(t`Are you sure you want to move this regex script to preset?`, POPUP_TYPE.CONFIRM);
+            if (!confirm) {
+                return;
+            }
+            await moveRegexScript(script, scriptTypes.PRESET, scriptType);
         });
         scriptHtml.find('.export_regex').on('click', async function () {
             const fileName = `regex-${sanitizeFileName(script.scriptName)}.json`;
@@ -188,15 +226,14 @@ async function loadRegexScripts() {
         });
         scriptHtml.find('.delete_regex').on('click', async function () {
             const confirm = await callGenericPopup(t`Are you sure you want to delete this regex script?`, POPUP_TYPE.CONFIRM);
-
             if (!confirm) {
                 return;
             }
-
-            await deleteRegexScript({ id: script.id, isScoped });
+            await deleteRegexScript({ id: script.id, scriptType });
             await reloadCurrentChat();
         });
         scriptHtml.find('.regex_bulk_checkbox').on('change', function () {
+            setMoveButtonsVisibility();
             const checkboxes = $('#regex_container .regex_bulk_checkbox');
             const allAreChecked = checkboxes.length === checkboxes.filter(':checked').length;
             setToggleAllIcon(allAreChecked);
@@ -205,22 +242,27 @@ async function loadRegexScripts() {
         $(container).append(scriptHtml);
     }
 
-    extension_settings?.regex?.forEach((script, index) => renderScript('#saved_regex_scripts', script, false, index));
-    characters[this_chid]?.data?.extensions?.regex_scripts?.forEach((script, index) => renderScript('#saved_scoped_scripts', script, true, index));
+    getScriptsByType(scriptTypes.GLOBAL).forEach((script, index, array) => renderScript('#saved_regex_scripts', script, scriptTypes.GLOBAL, index));
+    getScriptsByType(scriptTypes.SCOPED).forEach((script, index, array) => renderScript('#saved_scoped_scripts', script, scriptTypes.SCOPED, index));
+    getScriptsByType(scriptTypes.PRESET).forEach((script, index, array) => renderScript('#saved_preset_scripts', script, scriptTypes.PRESET, index));
 
-    const isAllowed = extension_settings?.character_allowed_regex?.includes(characters?.[this_chid]?.avatar);
-    $('#regex_scoped_toggle').prop('checked', isAllowed);
+    const isScopedAllowed = extension_settings?.character_allowed_regex?.includes(characters?.[this_chid]?.avatar);
+    $('#regex_scoped_toggle').prop('checked', isScopedAllowed);
+    const isPresetAllowed = extension_settings?.preset_allowed_regex[main_api]?.includes(getPresetName());
+    $('#regex_preset_toggle').prop('checked', isPresetAllowed);
+
+    setMoveButtonsVisibility();
 }
 
 /**
  * Opens the regex editor.
  * @param {string|boolean} existingId Existing ID
- * @param {boolean} isScoped Is the script scoped to a character?
+ * @param {number} scriptType Is the script scoped to a character?
  * @returns {Promise<void>}
  */
-async function onRegexEditorOpenClick(existingId, isScoped) {
+async function onRegexEditorOpenClick(existingId, scriptType) {
     const editorHtml = $(await renderExtensionTemplateAsync('regex', 'editor'));
-    const array = (isScoped ? characters[this_chid]?.data?.extensions?.regex_scripts : extension_settings.regex) ?? [];
+    const array = getScriptsByType(scriptType);
 
     // If an ID exists, fill in all the values
     let existingScriptIndex = -1;
@@ -325,7 +367,7 @@ async function onRegexEditorOpenClick(existingId, isScoped) {
             maxDepth: parseInt(String(editorHtml.find('input[name="max_depth"]').val())),
         };
 
-        saveRegexScript(newRegexScript, existingScriptIndex, isScoped);
+        saveRegexScript(newRegexScript, existingScriptIndex, scriptType);
     }
 }
 
@@ -407,6 +449,17 @@ function migrateSettings() {
         performSave = true;
     }
 
+    const apis = ['koboldhorde', 'kobold', 'textgenerationwebui', 'novel', 'openai'];
+    if (!extension_settings.preset_allowed_regex || Array.isArray(extension_settings.preset_allowed_regex)) {
+        extension_settings.preset_allowed_regex = {};
+    }
+    for (const api of apis) {
+        if (!extension_settings.preset_allowed_regex[api]) {
+            extension_settings.preset_allowed_regex[api] = [];
+            performSave = true;
+        }
+    }
+
     if (performSave) {
         saveSettingsDebounced();
     }
@@ -477,10 +530,10 @@ async function toggleRegexCallback(args, scriptName) {
             break;
     }
 
-    const isScoped = characters[this_chid]?.data?.extensions?.regex_scripts?.some(s => s.id === script.id);
-    const index = isScoped ? characters[this_chid]?.data?.extensions?.regex_scripts?.indexOf(script) : scripts.indexOf(script);
+    const scriptType = getScriptType(script);
+    const index = getScriptsByType(scriptType).indexOf(script);
 
-    await saveRegexScript(script, index, isScoped);
+    await saveRegexScript(script, index, scriptType);
     if (script.disabled) {
         !quiet && toastr.success(t`Regex script '${scriptName}' has been disabled.`);
     } else {
@@ -493,9 +546,9 @@ async function toggleRegexCallback(args, scriptName) {
 /**
  * Performs the import of the regex object.
  * @param {Object} regexScript Input object
- * @param {boolean} isScoped Is the script scoped to a character?
+ * @param {number} scriptType Is the script scoped to a character?
  */
-async function onRegexImportObjectChange(regexScript, isScoped) {
+async function onRegexImportObjectChange(regexScript, scriptType) {
     try {
         if (!regexScript.scriptName) {
             throw new Error('No script name provided.');
@@ -504,11 +557,15 @@ async function onRegexImportObjectChange(regexScript, isScoped) {
         // Assign a new UUID
         regexScript.id = uuidv4();
 
-        const array = (isScoped ? characters[this_chid]?.data?.extensions?.regex_scripts : extension_settings.regex) ?? [];
+        const array = getScriptsByType(scriptType);
         array.push(regexScript);
 
-        if (isScoped) {
+        if (scriptType === scriptTypes.SCOPED) {
             await writeExtensionField(this_chid, 'regex_scripts', array);
+        }
+        if (scriptType === scriptTypes.PRESET) {
+            const presetManager = getPresetManager();
+            await presetManager.writePresetExtensionField({ path: 'regex_scripts', value: array });
         }
 
         saveSettingsDebounced();
@@ -524,9 +581,9 @@ async function onRegexImportObjectChange(regexScript, isScoped) {
 /**
  * Performs the import of the regex file.
  * @param {File} file Input file
- * @param {boolean} isScoped Is the script scoped to a character?
+ * @param {number} scriptType Is the script scoped to a character?
  */
-async function onRegexImportFileChange(file, isScoped) {
+async function onRegexImportFileChange(file, scriptType) {
     if (!file) {
         toastr.error('No file provided.');
         return;
@@ -536,10 +593,10 @@ async function onRegexImportFileChange(file, isScoped) {
         const regexScripts = JSON.parse(await getFileText(file));
         if (Array.isArray(regexScripts)) {
             for (const regexScript of regexScripts) {
-                await onRegexImportObjectChange(regexScript, isScoped);
+                await onRegexImportObjectChange(regexScript, scriptType);
             }
         } else {
-            await onRegexImportObjectChange(regexScripts, isScoped);
+            await onRegexImportObjectChange(regexScripts, scriptType);
         }
     } catch (error) {
         console.log(error);
@@ -548,24 +605,51 @@ async function onRegexImportFileChange(file, isScoped) {
     }
 }
 
+function getScriptType(script) {
+    return getScriptsByType(scriptTypes.SCOPED).some(s => s.id === script.id) ? scriptTypes.SCOPED : getScriptsByType(scriptTypes.PRESET).some(s => s.id === script.id) ? scriptTypes.PRESET : scriptTypes.GLOBAL;
+}
+
+function getSelectedScripts() {
+    const scripts = getRegexScripts();
+    const selector = '#regex_container .regex-script-label:has(.regex_bulk_checkbox:checked)';
+    const selectedIds = Array.from(document.querySelectorAll(selector)).map(e => e.getAttribute('id')).filter(id => id);
+    return scripts.filter(script => selectedIds.includes(script.id));
+}
+
 function purgeEmbeddedRegexScripts({ character }) {
     const avatar = character?.avatar;
-
-    if (avatar && extension_settings.character_allowed_regex?.includes(avatar)) {
-        const index = extension_settings.character_allowed_regex.indexOf(avatar);
-        if (index !== -1) {
-            extension_settings.character_allowed_regex.splice(index, 1);
-            saveSettingsDebounced();
-        }
+    if (!avatar) {
+        return;
+    }
+    const checkKey = `AlertRegex_${characters[this_chid].avatar}`;
+    if (accountStorage.getItem(checkKey)) {
+        accountStorage.removeItem(checkKey);
+    }
+    const index = extension_settings.character_allowed_regex.indexOf(avatar);
+    if (index !== -1) {
+        extension_settings.character_allowed_regex.splice(index, 1);
+        saveSettingsDebounced();
     }
 }
 
-async function checkEmbeddedRegexScripts() {
+function purgePresetEmbeddedRegexScripts({ apiId, name }) {
+    const checkKey = `AlertRegex_${main_api}_${name}`;
+    if (accountStorage.getItem(checkKey)) {
+        accountStorage.removeItem(checkKey);
+    }
+    const index = extension_settings.preset_allowed_regex[apiId].indexOf(name);
+    if (index !== -1) {
+        extension_settings.preset_allowed_regex[apiId].splice(index, 1);
+        saveSettingsDebounced();
+    }
+}
+
+async function checkCharEmbeddedRegexScripts() {
     const chid = this_chid;
 
     if (chid !== undefined && !selected_group) {
         const avatar = characters[chid]?.avatar;
-        const scripts = characters[chid]?.data?.extensions?.regex_scripts;
+        const scripts = getScriptsByType(scriptTypes.SCOPED);
 
         if (Array.isArray(scripts) && scripts.length > 0) {
             if (avatar && !extension_settings.character_allowed_regex.includes(avatar)) {
@@ -589,6 +673,55 @@ async function checkEmbeddedRegexScripts() {
     loadRegexScripts();
 }
 
+async function checkPresetEmbeddedRegexScripts() {
+    const name = getPresetName();
+    const scripts = getScriptsByType(scriptTypes.PRESET);
+
+    if (Array.isArray(scripts) && scripts.length > 0) {
+        if (!extension_settings.preset_allowed_regex[main_api].includes(name)) {
+            const checkKey = `AlertRegex_${main_api}_${name}`;
+
+            if (!accountStorage.getItem(checkKey)) {
+                accountStorage.setItem(checkKey, 'true');
+                const template = await renderExtensionTemplateAsync('regex', 'presetEmbeddedScripts', {});
+                const result = await callGenericPopup(template, POPUP_TYPE.CONFIRM, '', { okButton: 'Yes' });
+
+                if (result) {
+                    extension_settings.preset_allowed_regex[main_api].push(name);
+                    saveSettingsDebounced();
+                }
+            }
+        }
+    }
+
+    const isPresetAllowed = extension_settings?.preset_allowed_regex[main_api]?.includes(name);
+    const hasScripts = getScriptsByType(scriptTypes.PRESET).some(script => !script.disabled);
+    if (isPresetAllowed && hasScripts) {
+        await reloadCurrentChat();
+    }
+    loadRegexScripts();
+}
+
+async function onMainApiChanged() {
+    await reloadCurrentChat();
+    loadRegexScripts();
+}
+
+function onPresetRenamed({ apiId, oldName, newName }) {
+    const oldCheckKey = `AlertRegex_${main_api}_${oldName}`;
+    const checkKey = `AlertRegex_${main_api}_${newName}`;
+    const value = accountStorage.getItem(oldCheckKey);
+    if (value) {
+        accountStorage.setItem(checkKey, value);
+        accountStorage.removeItem(oldCheckKey);
+    }
+    const index = extension_settings.preset_allowed_regex[apiId].indexOf(oldName);
+    if (index !== -1) {
+        extension_settings.preset_allowed_regex[apiId][index] = newName;
+        saveSettingsDebounced();
+    }
+}
+
 // Workaround for loading in sequence with other extensions
 // NOTE: Always puts extension at the top of the list, but this is fine since it's static
 jQuery(async () => {
@@ -604,7 +737,7 @@ jQuery(async () => {
     const settingsHtml = $(await renderExtensionTemplateAsync('regex', 'dropdown'));
     $('#regex_container').append(settingsHtml);
     $('#open_regex_editor').on('click', function () {
-        onRegexEditorOpenClick(false, false);
+        onRegexEditorOpenClick(false, scriptTypes.GLOBAL);
     });
     $('#open_scoped_editor').on('click', function () {
         if (this_chid === undefined) {
@@ -617,32 +750,29 @@ jQuery(async () => {
             return;
         }
 
-        onRegexEditorOpenClick(false, true);
+        onRegexEditorOpenClick(false, scriptTypes.SCOPED);
+    });
+    $('#open_preset_editor').on('click', function () {
+        onRegexEditorOpenClick(false, scriptTypes.PRESET);
     });
     $('#import_regex_file').on('change', async function () {
-        let target = 'global';
+        let target = scriptTypes.GLOBAL;
         const template = $(await renderExtensionTemplateAsync('regex', 'importTarget'));
-        template.find('#regex_import_target_global').on('input', () => target = 'global');
-        template.find('#regex_import_target_scoped').on('input', () => target = 'scoped');
+        template.find('#regex_import_target_global').on('input', () => target = scriptTypes.GLOBAL);
+        template.find('#regex_import_target_scoped').on('input', () => target = scriptTypes.SCOPED);
+        template.find('#regex_import_target_preset').on('input', () => target = scriptTypes.PRESET);
 
         await callGenericPopup(template, POPUP_TYPE.TEXT);
 
         const inputElement = this instanceof HTMLInputElement && this;
         for (const file of inputElement.files) {
-            await onRegexImportFileChange(file, target === 'scoped');
+            await onRegexImportFileChange(file, target);
         }
         inputElement.value = '';
     });
     $('#import_regex').on('click', function () {
         $('#import_regex_file').trigger('click');
     });
-
-    function getSelectedScripts() {
-        const scripts = getRegexScripts();
-        const selector = '#regex_container .regex-script-label:has(.regex_bulk_checkbox:checked)';
-        const selectedIds = Array.from(document.querySelectorAll(selector)).map(e => e.getAttribute('id')).filter(id => id);
-        return scripts.filter(script => selectedIds.includes(script.id));
-    }
 
     $('#bulk_select_all_toggle').on('click', async function () {
         const checkboxes = $('#regex_container .regex_bulk_checkbox');
@@ -683,6 +813,65 @@ jQuery(async () => {
         await loadRegexScripts();
     });
 
+    $('#bulk_regex_move_to_global').on('click', async function () {
+        const scripts = getSelectedScripts();
+        if (scripts.length === 0) {
+            toastr.warning(t`No regex scripts selected for moving.`);
+            return;
+        }
+        for (const script of scripts) {
+            await moveRegexScript(script, scriptTypes.GLOBAL, getScriptType(script), false);
+        }
+
+        saveSettingsDebounced();
+        await loadRegexScripts();
+
+        // Reload the current chat to undo previous markdown
+        const currentChatId = getCurrentChatId();
+        if (currentChatId !== undefined && currentChatId !== null) {
+            await reloadCurrentChat();
+        }
+    });
+
+    $('#bulk_regex_move_to_scoped').on('click', async function () {
+        const scripts = getSelectedScripts();
+        if (scripts.length === 0) {
+            toastr.warning(t`No regex scripts selected for moving.`);
+            return;
+        }
+        for (const script of scripts) {
+            await moveRegexScript(script, scriptTypes.SCOPED, getScriptType(script), false);
+        }
+
+        await loadRegexScripts();
+
+        // Reload the current chat to undo previous markdown
+        const currentChatId = getCurrentChatId();
+        if (currentChatId !== undefined && currentChatId !== null) {
+            await reloadCurrentChat();
+        }
+    });
+
+    $('#bulk_regex_move_to_preset').on('click', async function () {
+        const scripts = getSelectedScripts();
+        if (scripts.length === 0) {
+            toastr.warning(t`No regex scripts selected for moving.`);
+            return;
+        }
+        for (const script of scripts) {
+            await moveRegexScript(script, scriptTypes.PRESET, getScriptType(script), false);
+        }
+
+        saveSettingsDebounced();
+        await loadRegexScripts();
+
+        // Reload the current chat to undo previous markdown
+        const currentChatId = getCurrentChatId();
+        if (currentChatId !== undefined && currentChatId !== null) {
+            await reloadCurrentChat();
+        }
+    });
+
     $('#bulk_delete_regex').on('click', async function () {
         const scripts = getSelectedScripts();
         if (scripts.length === 0) {
@@ -694,11 +883,11 @@ jQuery(async () => {
             return;
         }
         for (const script of scripts) {
-            const isScoped = characters[this_chid]?.data?.extensions?.regex_scripts?.some(s => s.id === script.id);
-            await deleteRegexScript({ id: script.id, isScoped: isScoped });
+            await deleteRegexScript({ id: script.id, scriptType: getScriptType(script), saveSettings: false });
         }
-        await reloadCurrentChat();
         saveSettingsDebounced();
+        await loadRegexScripts();
+        await reloadCurrentChat();
     });
 
     $('#bulk_export_regex').on('click', async function () {
@@ -717,12 +906,20 @@ jQuery(async () => {
         {
             selector: '#saved_regex_scripts',
             setter: x => extension_settings.regex = x,
-            getter: () => extension_settings.regex ?? [],
+            getter: () => getScriptsByType(scriptTypes.GLOBAL),
         },
         {
             selector: '#saved_scoped_scripts',
             setter: x => writeExtensionField(this_chid, 'regex_scripts', x),
-            getter: () => characters[this_chid]?.data?.extensions?.regex_scripts ?? [],
+            getter: () => getScriptsByType(scriptTypes.SCOPED),
+        },
+        {
+            selector: '#saved_preset_scripts',
+            setter: x => {
+                const presetManager = getPresetManager();
+                presetManager.writePresetExtensionField({ path: 'regex_scripts', value: x });
+            },
+            getter: () => getScriptsByType(scriptTypes.PRESET),
         },
     ];
     for (const { selector, setter, getter } of sortableDatas) {
@@ -743,6 +940,7 @@ jQuery(async () => {
                 saveSettingsDebounced();
 
                 console.debug(`Regex scripts in ${selector} reordered`);
+                await reloadCurrentChat();
                 await loadRegexScripts();
             },
         });
@@ -770,6 +968,26 @@ jQuery(async () => {
             const index = extension_settings.character_allowed_regex.indexOf(avatar);
             if (index !== -1) {
                 extension_settings.character_allowed_regex.splice(index, 1);
+            }
+        }
+
+        saveSettingsDebounced();
+        reloadCurrentChat();
+    });
+
+    $('#regex_preset_toggle').on('input', function () {
+        const isEnable = !!$(this).prop('checked');
+        const name = getPresetName();
+
+
+        if (isEnable) {
+            if (!extension_settings.preset_allowed_regex[main_api].includes(name)) {
+                extension_settings.preset_allowed_regex[main_api].push(name);
+            }
+        } else {
+            const index = extension_settings.preset_allowed_regex[main_api].indexOf(name);
+            if (index !== -1) {
+                extension_settings.preset_allowed_regex[main_api].splice(index, 1);
             }
         }
 
@@ -854,6 +1072,10 @@ jQuery(async () => {
         `,
     }));
 
-    eventSource.on(event_types.CHAT_CHANGED, checkEmbeddedRegexScripts);
+    eventSource.on(event_types.MAIN_API_CHANGED, onMainApiChanged);
+    eventSource.on(event_types.CHAT_CHANGED, checkCharEmbeddedRegexScripts);
     eventSource.on(event_types.CHARACTER_DELETED, purgeEmbeddedRegexScripts);
+    eventSource.on(event_types.PRESET_RENAMED, onPresetRenamed);
+    eventSource.on(event_types.PRESET_CHANGED, checkPresetEmbeddedRegexScripts);
+    eventSource.on(event_types.PRESET_DELETED, purgePresetEmbeddedRegexScripts);
 });
