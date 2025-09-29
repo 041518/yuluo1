@@ -465,6 +465,13 @@ export function initPersona(avatarId, personaName, personaDescription, personaTi
         role: DEFAULT_ROLE,
         lorebook: '',
         title: personaTitle || '',
+        pronoun: {
+            subjective: '',
+            objective: '',
+            posDet: '',
+            posPro: '',
+            reflexive: '',
+        },
     };
 
     saveSettingsDebounced();
@@ -522,6 +529,13 @@ export async function convertCharacterToPersona(characterId = null) {
         role: DEFAULT_ROLE,
         lorebook: '',
         title: '',
+        pronoun: {
+            subjective: '',
+            objective: '',
+            posDet: '',
+            posPro: '',
+            reflexive: '',
+        },
     };
 
     // If the user is currently using this persona, update the description
@@ -572,6 +586,15 @@ export function setPersonaDescription() {
         .find(`option[value="${power_user.persona_description_role}"]`)
         .prop('selected', String(true));
     $('#persona_lore_button').toggleClass('world_set', !!power_user.persona_description_lorebook);
+
+    // Load pronoun values from current persona
+    const personaData = power_user.persona_descriptions?.[user_avatar] ?? {};
+    $('#persona_pronoun_subjective').val(personaData.pronoun?.subjective || '');
+    $('#persona_pronoun_objective').val(personaData.pronoun?.objective || '');
+    $('#persona_pronoun_pos_det').val(personaData.pronoun?.posDet || '');
+    $('#persona_pronoun_pos_pro').val(personaData.pronoun?.posPro || '');
+    $('#persona_pronoun_reflexive').val(personaData.pronoun?.reflexive || '');
+
     countPersonaDescriptionTokens();
 
     updatePersonaUIStates();
@@ -855,6 +878,13 @@ async function selectCurrentPersona({ toastPersonaNameChange = true } = {}) {
                 lorebook: '',
                 connections: [],
                 title: '',
+                pronoun: {
+                    subjective: '',
+                    objective: '',
+                    posDet: '',
+                    posPro: '',
+                    reflexive: '',
+                },
             };
         }
 
@@ -1002,6 +1032,13 @@ async function lockPersona(type = 'chat') {
             lorebook: '',
             connections: [],
             title: '',
+            pronoun: {
+                subjective: '',
+                objective: '',
+                posDet: '',
+                posPro: '',
+                reflexive: '',
+            },
         };
     }
 
@@ -1124,6 +1161,13 @@ function onPersonaDescriptionInput() {
                 role: Number($('#persona_depth_role').find(':selected').val()),
                 lorebook: '',
                 title: '',
+                pronoun: {
+                    subjective: '',
+                    objective: '',
+                    posDet: '',
+                    posPro: '',
+                    reflexive: '',
+                },
             };
             power_user.persona_descriptions[user_avatar] = object;
         }
@@ -1231,6 +1275,13 @@ function getOrCreatePersonaDescriptor() {
             lorebook: power_user.persona_description_lorebook,
             connections: [],
             title: '',
+            pronoun: {
+                subjective: '',
+                objective: '',
+                posDet: '',
+                posPro: '',
+                reflexive: '',
+            },
         };
         power_user.persona_descriptions[user_avatar] = object;
     }
@@ -1776,6 +1827,13 @@ async function duplicatePersona(avatarId) {
         role: descriptor?.role ?? DEFAULT_ROLE,
         lorebook: descriptor?.lorebook ?? '',
         title: descriptor?.title ?? '',
+        pronoun: {
+            subjective: descriptor?.pronoun?.subjective ?? '',
+            objective: descriptor?.pronoun?.objective ?? '',
+            posDet: descriptor?.pronoun?.posDet ?? '',
+            posPro: descriptor?.pronoun?.posPro ?? '',
+            reflexive: descriptor?.pronoun?.reflexive ?? '',
+        },
     };
 
     await uploadUserAvatar(getUserAvatar(avatarId), newAvatarId);
@@ -1972,6 +2030,59 @@ function registerPersonaSlashCommands() {
 }
 
 /**
+ * Handles input changes for pronoun fields and saves them to the current persona.
+ */
+function onPronounFieldInput() {
+    if (!user_avatar || !power_user.persona_descriptions) {
+        return;
+    }
+
+    const personaData = power_user.persona_descriptions[user_avatar];
+    if (!personaData) {
+        return;
+    }
+
+    if (!personaData.pronoun) {
+        personaData.pronoun = {};
+    }
+    personaData.pronoun.subjective = $('#persona_pronoun_subjective').val();
+    personaData.pronoun.objective = $('#persona_pronoun_objective').val();
+    personaData.pronoun.posDet = $('#persona_pronoun_pos_det').val();
+    personaData.pronoun.posPro = $('#persona_pronoun_pos_pro').val();
+    personaData.pronoun.reflexive = $('#persona_pronoun_reflexive').val();
+
+    saveSettingsDebounced();
+}
+
+/**
+ * Handles pronoun preset button clicks and fills the pronoun fields with preset values.
+ */
+function onPronounPresetClick(event) {
+    const preset = $(event.currentTarget).data('preset');
+
+    const presets = {
+        she: { subjective: 'she', objective: 'her', posDet: 'her', posPro: 'hers', reflexive: 'herself' },
+        he: { subjective: 'he', objective: 'him', posDet: 'his', posPro: 'his', reflexive: 'himself' },
+        they: { subjective: 'they', objective: 'them', posDet: 'their', posPro: 'theirs', reflexive: 'themselves' },
+        it: { subjective: 'it', objective: 'it', posDet: 'its', posPro: 'its', reflexive: 'itself' },
+    };
+
+    const pronouns = presets[preset];
+    if (!pronouns) {
+        return;
+    }
+
+    $('#persona_pronoun_subjective').val(pronouns.subjective);
+    $('#persona_pronoun_objective').val(pronouns.objective);
+    $('#persona_pronoun_pos_det').val(pronouns.posDet);
+    $('#persona_pronoun_pos_pro').val(pronouns.posPro);
+    $('#persona_pronoun_reflexive').val(pronouns.reflexive);
+
+    // Trigger the input event to save the values
+    onPronounFieldInput();
+}
+
+/**
  * Initializes the persona management and all its functionality.
  * This is called during the initialization of the page.
  */
@@ -1988,6 +2099,16 @@ export async function initPersonas() {
     $('#persona_depth_value').on('input', onPersonaDescriptionDepthValueInput);
     $('#persona_depth_role').on('input', onPersonaDescriptionDepthRoleInput);
     $('#persona_lore_button').on('click', onPersonaLoreButtonClick);
+
+    // Pronoun field event handlers
+    $('#persona_pronoun_subjective').on('input', onPronounFieldInput);
+    $('#persona_pronoun_objective').on('input', onPronounFieldInput);
+    $('#persona_pronoun_pos_det').on('input', onPronounFieldInput);
+    $('#persona_pronoun_pos_pro').on('input', onPronounFieldInput);
+    $('#persona_pronoun_reflexive').on('input', onPronounFieldInput);
+
+    // Pronoun preset button event handlers
+    $('[data-preset]').on('click', onPronounPresetClick);
     $('#personas_backup').on('click', onBackupPersonas);
     $('#personas_restore').on('click', () => $('#personas_restore_input').trigger('click'));
     $('#personas_restore_input').on('change', onPersonasRestoreInput);
