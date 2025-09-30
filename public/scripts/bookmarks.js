@@ -38,6 +38,7 @@ import {
     getUniqueName,
     isTrueBoolean,
 } from './utils.js';
+import { chatTree } from './chat-tree.js';
 
 const bookmarkNameToken = 'Checkpoint #';
 
@@ -367,7 +368,7 @@ export async function convertSoloToGroupChat() {
     const createChatResponse = await fetch('/api/chats/group/save', {
         method: 'POST',
         headers: getRequestHeaders(),
-        body: JSON.stringify({ id: chatName, chat: groupChat }),
+        body: JSON.stringify({ id: chatName, chat: groupChat, chatTree: chatTree }),
     });
 
     if (!createChatResponse.ok) {

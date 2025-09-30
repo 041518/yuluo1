@@ -661,11 +661,6 @@ small {
     margin: 0;
 }
 
-.mes.smallSysMes .swipe_right,
-.mes.smallSysMes .swipe_left {
-    display: none !important;
-}
-
 .mes.smallSysMes .mes_text {
     padding: 0 !important;
     text-align: center;
@@ -1210,7 +1205,7 @@ body .panelControlBar {
 /* SWIPE RELATED STYLES*/
 
 .mes {
-    --swipeCounterHeight: 15px;
+    --swipeCounterHeight: 5px;
     --swipeCounterMargin: 5px;
 }
 
@@ -1254,19 +1249,30 @@ body .panelControlBar {
     height: var(--swipeCounterHeight);
 }
 
-body:not(.swipeAllMessages) .mes:not(.last_mes) .swipes-counter {
+body:not(.swipeNumAllMessages) .mes:not(.last_mes) .swipes-counter {
     visibility: hidden;
 }
 
-body.swipeAllMessages .mes:not(.last_mes) .swipes-counter {
+body.swipeNumAllMessages .mes:not(.last_mes) .swipes-counter {
     /* Avoid expensive DOM queries */
     opacity: 0.3 !important;
     display: flex !important;
 }
+body:not(.swipeAllMessages) .mes:not(.last_mes) .swipe_left,
+body:not(.swipeAllMessages) .mes:not(.last_mes) .swipe_right {
+    /* Red for Error if visible */
+    color: red !important;
+    visibility: hidden;
+}
+/* Debugging */
+/* body.swipeAllMessages .mes:not(.last_mes) .swipe_left,
+body.swipeAllMessages .mes:not(.last_mes) .swipe_right {
+    color:lime !important;
+} */
 
 .swipe_left {
     right: auto;
-    left: 20px;
+    left: auto;
 }
 
 .swipe_right {

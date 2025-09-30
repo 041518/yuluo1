@@ -268,6 +268,7 @@ import { getSystemMessageByType, initSystemMessages, SAFETY_CHAT, sendSystemMess
 import { event_types, eventSource } from './scripts/events.js';
 import { initAccessibility } from './scripts/a11y.js';
 import { applyStreamFadeIn } from './scripts/util/stream-fadein.js';
+import { chatTree, getStickFromTree, saveChatToTree, setChatTree, spliceStickToChat } from './scripts/chat-tree.js';
 
 // API OBJECT FOR EXTERNAL WIRING
 globalThis.SillyTavern = {
@@ -804,6 +805,7 @@ export async function selectCharacterById(id, { switchMenu = true } = {}) {
             selected_button = 'character_edit';
             setCharacterId(id);
             chat.length = 0;
+            setChatTree({});
             chat_metadata = {};
             await getChat();
         }
@@ -1315,6 +1317,7 @@ export async function deleteCharacterChatByName(characterId, fileName) {
 export async function replaceCurrentChat() {
     await clearChat();
     chat.length = 0;
+    setChatTree({});
 
     const chatsResponse = await fetch('/api/characters/chats', {
         method: 'POST',
@@ -1345,7 +1348,7 @@ export async function replaceCurrentChat() {
 }
 
 export async function showMoreMessages(messagesToLoad = null) {
-    const firstDisplayedMesId = $('#chat').children('.mes').first().attr('mesid');
+    const firstDisplayedMesId = chatElement.children('.mes').first().attr('mesid');
     let messageId = Number(firstDisplayedMesId);
     let count = messagesToLoad || power_user.chat_truncation || Number.MAX_SAFE_INTEGER;
 
@@ -1356,7 +1359,7 @@ export async function showMoreMessages(messagesToLoad = null) {
     }
 
     console.debug('Inserting messages before', messageId, 'count', count, 'chat length', chat.length);
-    const prevHeight = $('#chat').prop('scrollHeight');
+    const prevHeight = chatElement.prop('scrollHeight');
     const isButtonInView = isElementInViewport($('#show_more_messages')[0]);
 
     while (messageId > 0 && count > 0) {
@@ -1371,8 +1374,8 @@ export async function showMoreMessages(messagesToLoad = null) {
     }
 
     if (isButtonInView) {
-        const newHeight = $('#chat').prop('scrollHeight');
-        $('#chat').scrollTop(newHeight - prevHeight);
+        const newHeight = chatElement.prop('scrollHeight');
+        chatElement.scrollTop(newHeight - prevHeight);
     }
 
     applyStylePins();
@@ -1385,7 +1388,7 @@ export async function printMessages() {
 
     if (chat.length > count) {
         startIndex = chat.length - count;
-        $('#chat').append('<div id="show_more_messages">Show more messages</div>');
+        chatElement.append('<div id="show_more_messages">Show more messages</div>');
     }
 
     for (let i = startIndex; i < chat.length; i++) {
@@ -1408,8 +1411,8 @@ export async function printMessages() {
         }
     }
 
-    $('#chat .mes').removeClass('last_mes');
-    $('#chat .mes').last().addClass('last_mes');
+    chatElement.find('.mes').removeClass('last_mes');
+    chatElement.find('.mes').last().addClass('last_mes');
     hideSwipeButtons();
     showSwipeButtons();
     scrollChatToBottom();
@@ -1442,7 +1445,7 @@ export async function clearChat() {
     if (is_delete_mode) {
         $('#dialogue_del_mes_cancel').trigger('click');
     }
-    $('#chat').children().remove();
+    chatElement.children().remove();
     if ($('.zoomed_avatar[forChar]').length) {
         console.debug('saw avatars to remove');
         $('.zoomed_avatar[forChar]').remove();
@@ -1454,7 +1457,28 @@ export async function clearChat() {
 
 export async function deleteLastMessage() {
     chat.length = chat.length - 1;
-    $('#chat').children('.mes').last().remove();
+    chatElement.children('.mes').last().remove();
+    await eventSource.emit(event_types.MESSAGE_DELETED, chat.length);
+}
+
+/**
+ * Deletes messages from mesId message to lastMesId.
+ * @param {Number} mesId
+ * @param {Number} lastMesId
+ */
+export async function deleteMessages(mesId, lastMesId) {
+    chat.splice(mesId, 1 + (lastMesId - mesId));
+
+    this_edit_mes_id = undefined;
+    chat_metadata['tainted'] = true;
+
+    let startFromZero = Number(mesId) === 0;
+    updateViewMessageIds(startFromZero);
+    saveChatDebounced();
+
+    hideSwipeButtons();
+    showSwipeButtons();
+
     await eventSource.emit(event_types.MESSAGE_DELETED, chat.length);
 }
 
@@ -1462,6 +1486,7 @@ export async function reloadCurrentChat() {
     preserveNeutralChat();
     await clearChat();
     chat.length = 0;
+    setChatTree({});
 
     if (selected_group) {
         await getGroupChat(selected_group, true);
@@ -1797,7 +1822,7 @@ function getMessageFromTemplate({
  * @param {boolean} [options.rerenderMessage=true] Whether to re-render the message content (inside <c>.mes_text</c>)
  */
 export function updateMessageBlock(messageId, message, { rerenderMessage = true } = {}) {
-    const messageElement = $(`#chat [mesid="${messageId}"]`);
+    const messageElement = chatElement.find(`[mesid="${messageId}"]`);
     if (rerenderMessage) {
         const text = message?.extra?.display_text ?? message.mes;
         messageElement.find('.mes_text').html(messageFormatting(text, message.name, message.is_system, message.is_user, messageId, {}, false));
@@ -1819,7 +1844,7 @@ export function appendMediaToMessage(mes, messageElement, adjustScroll = true) {
     // Add image to message
     if (mes.extra?.image) {
         const container = messageElement.find('.mes_img_container');
-        const chatHeight = $('#chat').prop('scrollHeight');
+        const chatHeight = chatElement.prop('scrollHeight');
         const image = messageElement.find('.mes_img');
         const text = messageElement.find('.mes_text');
         const isInline = !!mes.extra?.inline_image;
@@ -1827,10 +1852,10 @@ export function appendMediaToMessage(mes, messageElement, adjustScroll = true) {
             if (!adjustScroll) {
                 return;
             }
-            const scrollPosition = $('#chat').scrollTop();
-            const newChatHeight = $('#chat').prop('scrollHeight');
+            const scrollPosition = chatElement.scrollTop();
+            const newChatHeight = chatElement.prop('scrollHeight');
             const diff = newChatHeight - chatHeight;
-            $('#chat').scrollTop(scrollPosition + diff);
+            chatElement.scrollTop(scrollPosition + diff);
         };
         image.off('load').on('load', function () {
             image.removeAttr('alt');
@@ -1877,16 +1902,16 @@ export function appendMediaToMessage(mes, messageElement, adjustScroll = true) {
         const container = $('#message_video_template .mes_video_container').clone();
         messageElement.find('.mes_video_container').remove();
         messageElement.find('.mes_block').append(container);
-        const chatHeight = $('#chat').prop('scrollHeight');
+        const chatHeight = chatElement.prop('scrollHeight');
         const video = container.find('.mes_video');
         video.off('loadedmetadata').on('loadedmetadata', function () {
             if (!adjustScroll) {
                 return;
             }
-            const scrollPosition = $('#chat').scrollTop();
-            const newChatHeight = $('#chat').prop('scrollHeight');
+            const scrollPosition = chatElement.scrollTop();
+            const newChatHeight = chatElement.prop('scrollHeight');
             const diff = newChatHeight - chatHeight;
-            $('#chat').scrollTop(scrollPosition + diff);
+            chatElement.scrollTop(scrollPosition + diff);
         });
 
         video.attr('src', mes.extra?.video);
@@ -2041,7 +2066,7 @@ export function addOneMessage(mes, { type = 'normal', insertAfter = null, scroll
     // Callers push the new message to chat before calling addOneMessage
     const newMessageId = typeof forceId == 'number' ? forceId : chat.length - 1;
 
-    const newMessage = $(`#chat [mesid="${newMessageId}"]`);
+    const newMessage = chatElement.find(`[mesid="${newMessageId}"]`);
     const isSmallSys = mes?.extra?.isSmallSys;
 
     if (isSmallSys === true) {
@@ -2069,7 +2094,8 @@ export function addOneMessage(mes, { type = 'normal', insertAfter = null, scroll
     });
 
     if (type === 'swipe') {
-        const swipeMessage = chatElement.find(`[mesid="${chat.length - 1}"]`);
+        const messageId = forceId ?? chat.length - 1;
+        const swipeMessage = chatElement.find(`[mesid="${messageId}"]`);
         swipeMessage.attr('swipeid', params.swipeId);
         swipeMessage.find('.mes_text').html(messageText).attr('title', title);
         swipeMessage.find('.timestamp').text(timestamp).attr('title', `${params.extra.api} - ${params.extra.model}`);
@@ -2096,15 +2122,15 @@ export function addOneMessage(mes, { type = 'normal', insertAfter = null, scroll
     addCopyToCodeBlocks(newMessage);
 
     // Set the swipes counter for past messages, only visible if 'Show Swipes on All Message' is enabled
-    if (!params.isUser && newMessageId !== 0 && newMessageId !== chat.length - 1) {
+    if (newMessageId !== 0) {
         const swipesNum = chat[newMessageId].swipes?.length;
         const swipeId = chat[newMessageId].swipe_id + 1;
         newMessage.find('.swipes-counter').text(formatSwipeCounter(swipeId, swipesNum));
     }
 
     if (showSwipes) {
-        $('#chat .mes').last().addClass('last_mes');
-        $('#chat .mes').eq(-2).removeClass('last_mes');
+        chatElement.find('.mes').last().addClass('last_mes');
+        chatElement.find('.mes').eq(-2).removeClass('last_mes');
         hideSwipeButtons();
         showSwipeButtons();
     }
@@ -2930,7 +2956,7 @@ class StreamingProcessor {
     async onFinishStreaming(messageId, text) {
         this.markUIGenStopped();
         await this.onProgressStreaming(messageId, text, true);
-        addCopyToCodeBlocks($(`#chat .mes[mesid="${messageId}"]`));
+        addCopyToCodeBlocks(chatElement.find(`.mes[mesid="${messageId}"]`));
 
         await this.reasoningHandler.finish(messageId);
 
@@ -3358,7 +3384,7 @@ class TempResponseLength {
  */
 function removeLastMessage() {
     return new Promise((resolve) => {
-        const lastMes = $('#chat').children('.mes').last();
+        const lastMes = chatElement.children('.mes').last();
         if (lastMes.length === 0) {
             return resolve();
         }
@@ -5122,18 +5148,18 @@ export async function duplicateCharacter() {
 }
 
 function setInContextMessages(msgInContextCount, type) {
-    $('#chat .mes').removeClass('lastInContext');
+    chatElement.find('.mes').removeClass('lastInContext');
 
     if (type === 'swipe' || type === 'regenerate' || type === 'continue') {
         msgInContextCount++;
     }
 
-    const lastMessageBlock = $('#chat .mes:not([is_system="true"])').eq(-msgInContextCount);
+    const lastMessageBlock = chatElement.find('.mes:not([is_system="true"])').eq(-msgInContextCount);
     lastMessageBlock.addClass('lastInContext');
 
     if (lastMessageBlock.length === 0) {
         const firstMessageId = getFirstDisplayedMessageId();
-        $(`#chat .mes[mesid="${firstMessageId}"`).addClass('lastInContext');
+        chatElement.find(`.mes[mesid="${firstMessageId}"`).addClass('lastInContext');
     }
 
     // Update last id to chat. No metadata save on purpose, gets hopefully saved via another call
@@ -6140,11 +6166,11 @@ export async function renameCharacter(name = null, { silent = false, renameChats
             const oldName = getCharaFilename(null, { manualAvatarKey: oldAvatar });
             const newName = getCharaFilename(null, { manualAvatarKey: newAvatar });
 
-            // Replace other auxillery fields where was referenced by avatar key
+            // Replace other auxiliary fields where was referenced by avatar key
             // Tag List
             renameTagKey(oldAvatar, newAvatar);
 
-            // Addtional lore books
+            // Additional lore books
             const charLore = world_info.charLore?.find(x => x.name == oldName);
             if (charLore) {
                 charLore.name = newName;
@@ -6244,7 +6270,7 @@ async function renamePastChats(oldAvatar, newAvatar, newName) {
             });
 
             if (getChatResponse.ok) {
-                const currentChat = await getChatResponse.json();
+                const { chatData:currentChat, chatTreeData:currentChatTree } = await getChatResponse.json();
 
                 for (const message of currentChat) {
                     if (message.is_user || message.is_system || message.extra?.type == system_message_types.NARRATOR) {
@@ -6265,6 +6291,7 @@ async function renamePastChats(oldAvatar, newAvatar, newName) {
                         ch_name: newName,
                         file_name: fileNameWithoutExtension,
                         chat: currentChat,
+                        chatTree: currentChatTree,
                         avatar_url: newAvatar,
                     }),
                     cache: 'no-cache',
@@ -6310,7 +6337,7 @@ export function saveChatDebounced() {
  * @param {string} [options.chatName] The name of the chat file to save to
  * @param {object} [options.withMetadata] Additional metadata to save with the chat
  * @param {number} [options.mesId] The message ID to save the chat up to
- * @param {boolean} [options.force] Force the saving despire the integrity check result
+ * @param {boolean} [options.force] Force the saving despite the integrity check result
  *
  * @returns {Promise<void>}
  */
@@ -6364,6 +6391,7 @@ export async function saveChat({ chatName, withMetadata, mesId, force = false } 
                 ch_name: characters[this_chid].name,
                 file_name: fileName,
                 chat: chatToSave,
+                chatTree: chatTree,
                 avatar_url: characters[this_chid].avatar,
                 force: force,
             }),
@@ -6574,8 +6602,10 @@ export async function getChat() {
             dataType: 'json',
             contentType: 'application/json',
         });
-        if (response[0] !== undefined) {
-            chat.splice(0, chat.length, ...response);
+        const { chatData, chatTreeData } = response;
+
+        if (chatData[0] !== undefined) {
+            chat.splice(0, chat.length, ...chatData);
             chat_create_date = chat[0]['create_date'];
             chat_metadata = chat[0]['chat_metadata'] ?? {};
 
@@ -6588,6 +6618,9 @@ export async function getChat() {
         }
         await getChatResult();
         eventSource.emit('chatLoaded', { detail: { id: this_chid, character: characters[this_chid] } });
+
+        //load the chatTree.
+        setChatTree(chatTreeData ?? {});
 
         // Focus on the textarea if not already focused on a visible text input
         setTimeout(function () {
@@ -6662,6 +6695,7 @@ export async function openCharacterChat(file_name) {
     await clearChat();
     characters[this_chid]['chat'] = file_name;
     chat.length = 0;
+    setChatTree({});
     chat_metadata = {};
     await getChat();
     $('#selected_chat_pole').val(file_name);
@@ -7136,6 +7170,103 @@ function messageEditAuto(div) {
     saveChatDebounced();
 }
 
+async function messageEdit(edit_mes_id) {
+    let chatScrollPosition = chatElement.scrollTop();
+
+    this_edit_mes_id = edit_mes_id;
+
+    let this_mes_div = chatElement.children().filter(`.mes[mesid="${edit_mes_id}"]`);
+
+    let this_mes_block = this_mes_div.find('.mes_block');
+    let this_mes_text = this_mes_block.find('.mes_text');
+
+    this_mes_text.empty();
+    this_mes_block.find('.mes_buttons').css('display', 'none');
+    this_mes_block.find('.mes_edit_buttons').css('display', 'inline-flex');
+
+    // Also edit reasoning, if it exists
+    const reasoningEdit = this_mes_block.find('.mes_reasoning_edit:visible');
+    if (reasoningEdit.length > 0) {
+        reasoningEdit.trigger('click');
+    }
+
+    var text = chat[edit_mes_id]['mes'];
+    if (chat[edit_mes_id]['is_user']) {
+        this_edit_mes_chname = name1;
+    } else if (chat[edit_mes_id]['force_avatar']) {
+        this_edit_mes_chname = chat[edit_mes_id]['name'];
+    } else {
+        this_edit_mes_chname = name2;
+    }
+    if (power_user.trim_spaces) {
+        text = text.trim();
+    }
+    this_mes_text.append(
+        '<textarea id=\'curEditTextarea\' class=\'edit_textarea mdHotkeys\'></textarea>',
+    );
+
+    let edit_textarea = this_mes_block.find('.edit_textarea');
+    edit_textarea.val(text);
+
+    const cssAutofit = CSS.supports('field-sizing', 'content');
+    if (!cssAutofit) {
+        edit_textarea.height(0);
+        edit_textarea.height(edit_textarea[0].scrollHeight);
+    }
+    edit_textarea.trigger('focus');
+    const textAreaElement = /** @type {HTMLTextAreaElement} */ (edit_textarea[0]);
+    // Sets the cursor at the end of the text
+    textAreaElement.setSelectionRange(
+        String(edit_textarea.val()).length,
+        String(edit_textarea.val()).length,
+    );
+    if (Number(this_edit_mes_id) === chat.length - 1) {
+        chatElement.scrollTop(chatScrollPosition);
+    }
+
+    updateEditArrowClasses();
+}
+
+
+/** Deepseek-V3.1
+ * Waits for a click event on any of the specified selectors within a target container.
+ * Returns a promise that resolves with the clicked element's class name when any selector is clicked.
+ *
+ * @param {string[]} selectors - Array of CSS selectors to listen for clicks
+ * @param {jQuery|string} [target=$(document)] - jQuery object or selector for the container to delegate events from
+ * @returns {Promise<string>} Resolves with the className of the clicked element
+ *
+ * @example
+ * // Wait for any edit button click in the entire document
+ * const result = await waitForClick(['.mes_edit_done', '.mes_edit_cancel', '.mes_edit_delete']);
+ *
+ * @example
+ * // Wait for buttons only within a specific chat container
+ * const result = await waitForClick(['.mes_edit_done', '.mes_edit_cancel', '.mes_edit_delete'], this_mes_div)
+ */
+async function waitForClick(selectors, target = $(document)) {
+    return new Promise((resolve) => {
+        /**
+         * Event handler for selector clicks
+         * @param {Event} event - The click event object
+         */
+        const handler = (event) => {
+            // Clean up all listeners to prevent memory leaks and ensure one-time resolution
+            selectors.forEach(selector => {
+                target.off('click', selector, handler);
+            });
+
+            // Resolve with the class name of the clicked element
+            resolve(event.target.className);
+        };
+
+        // Attach delegated click event listeners to all specified selectors
+        selectors.forEach(selector => {
+            target.on('click', selector, handler);
+        });
+    });
+}
+
 async function messageEditDone(div) {
     let { mesBlock, text, mes, bias } = updateMessage(div);
     if (this_edit_mes_id == 0) {
@@ -7211,8 +7342,9 @@ export async function getChatsFromFiles(data, isGroupChat) {
                     return res();
                     // continue;
                 }
+                // eslint-disable-next-line no-unused-vars
+                const { chatData:currentChat, chatTreeData:currentChatTree } = await chatResponse.json();
 
-                const currentChat = await chatResponse.json();
                 if (!isGroupChat) {
                     // remove the first message, which is metadata, only for individual chats
                     currentChat.shift();
@@ -7814,18 +7946,33 @@ export function callPopup(text, type, inputValue = '', { okButton, rows, wide, w
     });
 }
 
+/**
+ * Update the swipe counter for mesId.
+ * @param {Number} mesId
+ */
+export function updateSwipeCounter(mesId) {
+    const swipeCounterText = formatSwipeCounter((chat[mesId]?.['swipe_id'] + 1), chat[mesId]?.['swipes']?.length);
+    const currentMessage = chatElement.children().filter(`[mesid="${mesId}"]`);
+    const swipeCounter = currentMessage.find('.swipes-counter');
+    swipeCounter.text(swipeCounterText).show();
+}
+
 export function showSwipeButtons() {
+
+    const mesId = chat.length - 1;
     if (chat.length === 0) {
         return;
     }
 
     if (
-        chat[chat.length - 1].is_system ||
+        chat[mesId].is_system ||
         !swipes ||
         Number($('.mes:last').attr('mesid')) < 0 ||
-        chat[chat.length - 1].is_user ||
+        // chat[mesId].is_user ||
         (selected_group && is_group_generating)
-    ) { return; }
+    ) {
+        return;
+    }
 
     // swipe_id should be set if alternate greetings are added
     if (chat.length == 1 && chat[0].swipe_id === undefined) {
@@ -7835,35 +7982,34 @@ export function showSwipeButtons() {
     //had to add this to make the swipe counter work
     //(copied from the onclick functions for swipe buttons..
     //don't know why the array isn't set for non-swipe messages in Generate or addOneMessage..)
-    if (chat[chat.length - 1]['swipe_id'] === undefined) {              // if there is no swipe-message in the last spot of the chat array
-        chat[chat.length - 1]['swipe_id'] = 0;                        // set it to id 0
-        chat[chat.length - 1]['swipes'] = [];                         // empty the array
-        chat[chat.length - 1]['swipes'][0] = chat[chat.length - 1]['mes'];  //assign swipe array with last message from chat
-        chat[chat.length - 1]['swipe_info'] = [];
-        chat[chat.length - 1]['swipe_info'][0] = {
-            'send_date': chat[chat.length - 1]['send_date'],
-            'gen_started': chat[chat.length - 1]['gen_started'],
-            'gen_finished': chat[chat.length - 1]['gen_finished'],
-            'extra': structuredClone(chat[chat.length - 1]['extra']),
+    if (chat[mesId]['swipe_id'] === undefined) {              // if there is no swipe-message in the last spot of the chat array
+        chat[mesId]['swipe_id'] = 0;                        // set it to id 0
+        chat[mesId]['swipes'] = [];                         // empty the array
+        chat[mesId]['swipes'][0] = chat[mesId]['mes'];  //assign swipe array with last message from chat
+        chat[mesId]['swipe_info'] = [];
+        chat[mesId]['swipe_info'][0] = {
+            'send_date': chat[mesId]['send_date'],
+            'gen_started': chat[mesId]['gen_started'],
+            'gen_finished': chat[mesId]['gen_finished'],
+            'extra': structuredClone(chat[mesId]['extra']),
         };
     }
 
-    const currentMessage = $('#chat').children().filter(`[mesid="${chat.length - 1}"]`);
-    const swipeId = chat[chat.length - 1].swipe_id;
-    const swipeCounterText = formatSwipeCounter((swipeId + 1), chat[chat.length - 1].swipes.length);
+    const currentMessage = chatElement.children().filter(`[mesid="${mesId}"]`);
+    const swipeId = chat[mesId].swipe_id;
+    const swipeCounterText = formatSwipeCounter((swipeId + 1), chat[mesId]?.['swipes']?.length);
     const swipeRight = currentMessage.find('.swipe_right');
     const swipeLeft = currentMessage.find('.swipe_left');
     const swipeCounter = currentMessage.find('.swipes-counter');
 
-    if (swipeId !== undefined && (chat[chat.length - 1].swipes.length > 1 || swipeId > 0)) {
+    if (swipeId !== undefined && (chat[mesId].swipes.length > 1 || swipeId > 0)) {
         swipeLeft.css('display', 'flex');
     }
     //only show right when generate is off, or when next right swipe would not make a generate happen
-    if (is_send_press === false || chat[chat.length - 1].swipes.length >= swipeId) {
+    if (is_send_press === false || chat[mesId].swipes.length >= swipeId) {
         swipeRight.css('display', 'flex').css('opacity', '0.3');
-        swipeCounter.css('opacity', '0.3');
-    }
-    if ((chat[chat.length - 1].swipes.length - swipeId) === 1) {
+        swipeCounter.css('opacity', '0.3');    }
+    if ((chat[mesId].swipes.length - swipeId) === 1) {
         //chevron was moved out of hardcode in HTML to class toggle dependent on last_mes or not
         //necessary for 'swipe_right' div in past messages to have no chevron if 'show swipes for all messages' is turned on
         swipeRight.css('opacity', '0.7');
@@ -7873,12 +8019,15 @@ export function showSwipeButtons() {
     //allows for writing individual swipe counters for past messages
     const lastSwipeCounter = $('.last_mes .swipes-counter');
     lastSwipeCounter.text(swipeCounterText).show();
+
 }
 
 export function hideSwipeButtons() {
-    chatElement.find('.swipe_right').hide();
-    chatElement.find('.last_mes .swipes-counter').hide();
-    chatElement.find('.swipe_left').hide();
+    const messageElement = chatElement.find(`[mesid="${ chat.length - 1 }"]`);
+
+    messageElement.find('.last_mes .swipe_right').hide();
+    messageElement.find('.last_mes .swipes-counter').hide();
+    messageElement.find('.last_mes .swipe_left').hide();
 }
 
 /**
@@ -7991,16 +8140,16 @@ async function importCharacterChat(formData, eventTarget) {
     }
 }
 
-function updateViewMessageIds(startFromZero = false) {
+export function updateViewMessageIds(startFromZero = false) {
     const minId = startFromZero ? 0 : getFirstDisplayedMessageId();
 
-    $('#chat').find('.mes').each(function (index, element) {
+    chatElement.find('.mes').each(function (index, element) {
         $(element).attr('mesid', minId + index);
         $(element).find('.mesIDDisplay').text(`#${minId + index}`);
     });
 
-    $('#chat .mes').removeClass('last_mes');
-    $('#chat .mes').last().addClass('last_mes');
+    chatElement.find('.mes').removeClass('last_mes');
+    chatElement.find('.mes').last().addClass('last_mes');
 
     updateEditArrowClasses();
 }
@@ -8012,14 +8161,14 @@ export function getFirstDisplayedMessageId() {
 }
 
 function updateEditArrowClasses() {
-    $('#chat .mes .mes_edit_up').removeClass('disabled');
-    $('#chat .mes .mes_edit_down').removeClass('disabled');
+    chatElement.find('.mes .mes_edit_up').removeClass('disabled');
+    chatElement.find('.mes .mes_edit_down').removeClass('disabled');
 
     if (this_edit_mes_id !== undefined) {
-        const down = $(`#chat .mes[mesid="${this_edit_mes_id}"] .mes_edit_down`);
-        const up = $(`#chat .mes[mesid="${this_edit_mes_id}"] .mes_edit_up`);
-        const lastId = Number($('#chat .mes').last().attr('mesid'));
-        const firstId = Number($('#chat .mes').first().attr('mesid'));
+        const down = chatElement.find(`.mes[mesid="${this_edit_mes_id}"] .mes_edit_down`);
+        const up = chatElement.find(`.mes[mesid="${this_edit_mes_id}"] .mes_edit_up`);
+        const lastId = Number(chatElement.find('.mes').last().attr('mesid'));
+        const firstId = Number(chatElement.find('.mes').first().attr('mesid'));
 
         if (lastId == Number(this_edit_mes_id)) {
             down.addClass('disabled');
@@ -8038,7 +8187,7 @@ function updateEditArrowClasses() {
 export function closeMessageEditor(what = 'all') {
     if (what === 'message' || what === 'all') {
         if (this_edit_mes_id) {
-            $(`#chat .mes[mesid="${this_edit_mes_id}"] .mes_edit_cancel`).trigger('click');
+            chatElement.find(`.mes[mesid="${this_edit_mes_id}"] .mes_edit_cancel`).trigger('click');
         }
     }
     if (what === 'reasoning' || what === 'all') {
@@ -8447,6 +8596,35 @@ async function createOrEditCharacter(e) {
     }
 }
 
+
+/**
+ * Redisplay the chat after index.
+ * @param {Array} chat
+ * @param {Number} index
+ */
+export async function redisplayChat(chat, index) {
+    //Get the last displayed message.
+    const lastMesId = Number(chatElement.children().last().attr('mesid'));
+
+    //Remove messages after index.
+    for (let i = lastMesId; index + 1 <= i; i--) {
+        const messageElement = chatElement.find(`.mes[mesid="${i}"]`);
+        messageElement.nextAll('div').remove();
+        messageElement.remove();
+
+    }
+    chatElement.scrollTop(chatElement[0].scrollHeight);
+
+    //Skip to index, then add extra messages.
+    for (let i = index + 1; i <= chat.length - 1; i++) {
+        addOneMessage(chat[i], { scroll: false, showSwipes: true, forceId: i } );
+    }
+
+    //Update last_mes.
+    chatElement.find('.mes').removeClass('last_mes');
+    chatElement.find('.mes').last().addClass('last_mes');
+}
+
 /**
  * Formats a counter for a swipe view.
  * @param {number} current The current number of items.
@@ -8454,173 +8632,46 @@ async function createOrEditCharacter(e) {
  * @returns {string} The formatted counter.
  */
 function formatSwipeCounter(current, total) {
-    if (isNaN(current) || isNaN(total)) {
-        return '';
-    }
-
-    return `${current}\u200b/\u200b${total}`;
+    // if (isNaN(current) || isNaN(total)) {
+    //     return '';
+    // }
+    return `${!isNaN(current) ? current : '?'}\u200b/\u200b${!isNaN(total) ? total : '?'}`;
 }
 
+
 /**
- * Handles the swipe to the left event.
+ * Handles the swipe event.
  * @param {JQuery.Event} _event Event.
+ * @param {boolean} swipe_right The direction to swipe.
  * @param {object} params Additional parameters.
  * @param {string} [params.source] The source of the swipe event.
  * @param {boolean} [params.repeated] Is the swipe event repeated.
+ * @param {object} [params.message] The chat message to swipe.
  */
-export function swipe_left(_event, { source, repeated } = {}) {
-    if (chat.length - 1 === Number(this_edit_mes_id)) {
+export async function swipe(_event, swipe_right, { source, repeated, message = chat[chat.length - 1] } = {}) {
+
+    const mesId = Number($(this).closest('.mes').attr('mesid') ?? chat.indexOf(message) ?? chat.length - 1);
+
+    let this_mes_div = chatElement.children().filter(`.mes[mesid="${mesId}"]`);
+
+    let this_mes_text = this_mes_div.find('.mes_block .mes_text');
+    const this_mes_div_height = this_mes_div[0].scrollHeight;
+    const this_mes_text_height = this_mes_text[0].scrollHeight;
+    const original_swipe_id = chat[mesId]['swipe_id'];
+
+    const isPristine = !chat_metadata?.tainted;
+
+    const swipe_duration = 120;
+    let swipe_range = 700;
+    if (swipe_right) {
+        swipe_range *= -1;
+    }
+
+    if (mesId === Number(this_edit_mes_id)) {
         closeMessageEditor();
     }
     if (isStreamingEnabled() && streamingProcessor) {
         streamingProcessor.onStopStreaming();
-    }
-
-    // Make sure ad-hoc changes to extras are saved before swiping away
-    syncMesToSwipe();
-
-    // If the user is holding down the key and we're at the first swipe, don't do anything
-    if (source === 'keyboard' && repeated && chat[chat.length - 1].swipe_id === 0) {
-        return;
-    }
-
-    const swipe_duration = 120;
-    const swipe_range = '700px';
-    chat[chat.length - 1]['swipe_id']--;
-
-    if (chat[chat.length - 1]['swipe_id'] < 0) {
-        chat[chat.length - 1]['swipe_id'] = chat[chat.length - 1]['swipes'].length - 1;
-    }
-
-    if (chat[chat.length - 1]['swipe_id'] >= 0) {
-        /*$(this).parent().children('swipe_right').css('display', 'flex');
-        if (chat[chat.length - 1]['swipe_id'] === 0) {
-            $(this).css('display', 'none');
-        }*/ // Just in case
-        if (!Array.isArray(chat[chat.length - 1]['swipe_info'])) {
-            chat[chat.length - 1]['swipe_info'] = [];
-        }
-        let this_mes_div = $(this).parent();
-        let this_mes_block = $(this).parent().children('.mes_block').children('.mes_text');
-        const this_mes_div_height = this_mes_div[0].scrollHeight;
-        this_mes_div.css('height', this_mes_div_height);
-        const this_mes_block_height = this_mes_block[0].scrollHeight;
-        chat[chat.length - 1]['mes'] = chat[chat.length - 1]['swipes'][chat[chat.length - 1]['swipe_id']];
-        chat[chat.length - 1]['send_date'] = chat[chat.length - 1].swipe_info[chat[chat.length - 1]['swipe_id']]?.send_date || chat[chat.length - 1].send_date; //load the last mes box with the latest generation
-        chat[chat.length - 1]['extra'] = structuredClone(chat[chat.length - 1].swipe_info[chat[chat.length - 1]['swipe_id']]?.extra || chat[chat.length - 1].extra);
-
-        if (chat[chat.length - 1].extra) {
-            // if message has memory attached - remove it to allow regen
-            if (chat[chat.length - 1].extra.memory) {
-                delete chat[chat.length - 1].extra.memory;
-            }
-            // ditto for display text
-            if (chat[chat.length - 1].extra.display_text) {
-                delete chat[chat.length - 1].extra.display_text;
-            }
-        }
-        $(this).parent().children('.mes_block').transition({
-            x: swipe_range,
-            duration: animation_duration > 0 ? swipe_duration : 0,
-            easing: animation_easing,
-            queue: false,
-            complete: async function () {
-                const is_animation_scroll = ($('#chat').scrollTop() >= ($('#chat').prop('scrollHeight') - $('#chat').outerHeight()) - 10);
-                //console.log('on left swipe click calling addOneMessage');
-                addOneMessage(chat[chat.length - 1], { type: 'swipe' });
-
-                if (power_user.message_token_count_enabled) {
-                    if (!chat[chat.length - 1].extra) {
-                        chat[chat.length - 1].extra = {};
-                    }
-
-                    const swipeMessage = $('#chat').find(`[mesid="${chat.length - 1}"]`);
-                    const tokenCountText = (chat[chat.length - 1]?.extra?.reasoning || '') + chat[chat.length - 1].mes;
-                    const tokenCount = await getTokenCountAsync(tokenCountText, 0);
-                    chat[chat.length - 1]['extra']['token_count'] = tokenCount;
-                    swipeMessage.find('.tokenCounterDisplay').text(`${tokenCount}t`);
-                }
-
-                let new_height = this_mes_div_height - (this_mes_block_height - this_mes_block[0].scrollHeight);
-                if (new_height < 103) new_height = 103;
-                this_mes_div.animate({ height: new_height + 'px' }, {
-                    duration: 0, //used to be 100
-                    queue: false,
-                    progress: function () {
-                        // Scroll the chat down as the message expands
-
-                        if (is_animation_scroll) $('#chat').scrollTop($('#chat')[0].scrollHeight);
-                    },
-                    complete: function () {
-                        this_mes_div.css('height', 'auto');
-                        // Scroll the chat down to the bottom once the animation is complete
-                        if (is_animation_scroll) $('#chat').scrollTop($('#chat')[0].scrollHeight);
-                    },
-                });
-                $(this).parent().children('.mes_block').transition({
-                    x: '-' + swipe_range,
-                    duration: 0,
-                    easing: animation_easing,
-                    queue: false,
-                    complete: function () {
-                        $(this).parent().children('.mes_block').transition({
-                            x: '0px',
-                            duration: animation_duration > 0 ? swipe_duration : 0,
-                            easing: animation_easing,
-                            queue: false,
-                            complete: async function () {
-                                appendMediaToMessage(chat[chat.length - 1], $(this).parent().children('.mes_block'));
-                                await eventSource.emit(event_types.MESSAGE_SWIPED, (chat.length - 1));
-                                saveChatDebounced();
-                            },
-                        });
-                    },
-                });
-            },
-        });
-
-        $(this).parent().children('.avatar').transition({
-            x: swipe_range,
-            duration: animation_duration > 0 ? swipe_duration : 0,
-            easing: animation_easing,
-            queue: false,
-            complete: function () {
-                $(this).parent().children('.avatar').transition({
-                    x: '-' + swipe_range,
-                    duration: 0,
-                    easing: animation_easing,
-                    queue: false,
-                    complete: function () {
-                        $(this).parent().children('.avatar').transition({
-                            x: '0px',
-                            duration: animation_duration > 0 ? swipe_duration : 0,
-                            easing: animation_easing,
-                            queue: false,
-                            complete: function () {
-
-                            },
-                        });
-                    },
-                });
-            },
-        });
-    }
-    if (chat[chat.length - 1]['swipe_id'] < 0) {
-        chat[chat.length - 1]['swipe_id'] = 0;
-    }
-}
-
-/**
- * Handles the swipe to the right event.
- * @param {JQuery.Event} [_event] Event.
- * @param {object} params Additional parameters.
- * @param {string} [params.source] The source of the swipe event.
- * @param {boolean} [params.repeated] Is the swipe event repeated.
- */
-//MARK: swipe_right
-export function swipe_right(_event = null, { source, repeated } = {}) {
-    if (chat.length - 1 === Number(this_edit_mes_id)) {
-        closeMessageEditor();
     }
 
     if (isHordeGenerationNotAllowed()) {
@@ -8630,188 +8681,288 @@ export function swipe_right(_event = null, { source, repeated } = {}) {
     // Make sure ad-hoc changes to extras are saved before swiping away
     syncMesToSwipe();
 
-    const isPristine = !chat_metadata?.tainted;
-    const swipe_duration = 200;
-    const swipe_range = 700;
-    //console.log(swipe_range);
+    // If the user is holding down the key and we're at the first swipe, don't do anything
+    if (source === 'keyboard' && repeated && chat[mesId].swipe_id === 0) {
+        return;
+    }
+
+
     let run_generate = false;
-    let run_swipe_right = false;
-    if (chat[chat.length - 1]['swipe_id'] === undefined) {              // if there is no swipe-message in the last spot of the chat array
-        chat[chat.length - 1]['swipe_id'] = 0;                        // set it to id 0
-        chat[chat.length - 1]['swipes'] = [];                         // empty the array
-        chat[chat.length - 1]['swipe_info'] = [];
-        chat[chat.length - 1]['swipes'][0] = chat[chat.length - 1]['mes'];  //assign swipe array with last message from chat
-        chat[chat.length - 1]['swipe_info'][0] = {
-            'send_date': chat[chat.length - 1]['send_date'],
-            'gen_started': chat[chat.length - 1]['gen_started'],
-            'gen_finished': chat[chat.length - 1]['gen_finished'],
-            'extra': structuredClone(chat[chat.length - 1]['extra']),
+    let run_swipe = false;
+    if (chat[mesId]['swipe_id'] === undefined) {              // if there is no swipe-message in the last spot of the chat array
+        chat[mesId]['swipe_id'] = 0;                        // set it to id 0
+        chat[mesId]['swipes'] = [];                         // empty the array
+        chat[mesId]['swipe_info'] = [];
+        chat[mesId]['swipes'][0] = chat[mesId]['mes'];  //assign swipe array with last chat[mesId] from chat
+        chat[mesId]['swipe_info'][0] = {
+            'send_date': chat[mesId]['send_date'],
+            'gen_started': chat[mesId]['gen_started'],
+            'gen_finished': chat[mesId]['gen_finished'],
+            'extra': structuredClone(chat[mesId]['extra']),
         };
         //assign swipe info array with last message from chat
     }
-    // if swipe_right is called on the last alternate greeting in pristine chats, loop back around
-    if (chat.length === 1 && chat[0]['swipe_id'] !== undefined && chat[0]['swipe_id'] === chat[0]['swipes'].length - 1 && isPristine) {
-        chat[0]['swipe_id'] = 0;
+
+    console.assert(chat[mesId]['swipe_id'] < chat[mesId]?.swipes?.length, `swipe_id = ${chat[mesId]['swipe_id']}/${chat[mesId]?.swipes?.length}`);
+
+    if (power_user.show_swipes_for_all_messages) {
+        //Save the chat to the chatTree.
+        saveChatToTree(chatTree, chat);
+    }
+
+    if (swipe_right) {
+        // if swipe_right is called on the last alternate greeting in pristine chats, loop back around
+        if (chat.length === 1 && chat[0]['swipe_id'] !== undefined && chat[0]['swipe_id'] === chat[0]['swipes'].length - 1 && isPristine) {
+            chat[0]['swipe_id'] = 0;
+        } else {
+            // If the user is holding down the key and we're at the last swipe, don't do anything
+            if (source === 'keyboard' && repeated && chat[mesId].swipe_id === chat[mesId].swipes.length - 1) {
+                return;
+            }
+            // make new slot in array
+            chat[mesId]['swipe_id']++;
+        }
     } else {
-        // If the user is holding down the key and we're at the last swipe, don't do anything
-        if (source === 'keyboard' && repeated && chat[chat.length - 1].swipe_id === chat[chat.length - 1].swipes.length - 1) {
-            return;
+        chat[mesId]['swipe_id']--;
+        if (chat[mesId]['swipe_id'] < 0) {
+            chat[mesId]['swipe_id'] = chat[mesId]['swipes'].length - 1;
         }
-        // make new slot in array
-        chat[chat.length - 1]['swipe_id']++;
     }
-    if (chat[chat.length - 1].extra) {
-        // if message has memory attached - remove it to allow regen
-        if (chat[chat.length - 1].extra.memory) {
-            delete chat[chat.length - 1].extra.memory;
+    //Loop if negative.
+    if (chat[mesId]['swipe_id'] >= 0) {
+        if (chat[mesId].extra) {
+            // if message has memory attached - remove it to allow regen
+            if (chat[mesId].extra.memory) {
+                delete chat[mesId].extra.memory;
+            }
+            // ditto for display text
+            if (chat[mesId].extra.display_text) {
+                delete chat[mesId].extra.display_text;
+            }
+
+            delete chat[mesId].extra.image;
+            delete chat[mesId].extra.image_swipes;
+            delete chat[mesId].extra.video;
+            delete chat[mesId].extra.inline_image;
         }
-        // ditto for display text
-        if (chat[chat.length - 1].extra.display_text) {
-            delete chat[chat.length - 1].extra.display_text;
+        if (!Array.isArray(chat[mesId]['swipe_info'])) {
+            chat[mesId]['swipe_info'] = [];
         }
+        //if swipe id of last message is the same as the length of the 'swipes' array and not the greeting
+        if (parseInt(chat[mesId]['swipe_id']) === chat[mesId]['swipes'].length && (chat.length !== 1 || !isPristine)) {
 
-        delete chat[chat.length - 1].extra.image;
-        delete chat[chat.length - 1].extra.image_swipes;
-        delete chat[chat.length - 1].extra.video;
-        delete chat[chat.length - 1].extra.inline_image;
-    }
-    if (!Array.isArray(chat[chat.length - 1]['swipe_info'])) {
-        chat[chat.length - 1]['swipe_info'] = [];
-    }
-    //if swipe id of last message is the same as the length of the 'swipes' array and not the greeting
-    if (parseInt(chat[chat.length - 1]['swipe_id']) === chat[chat.length - 1]['swipes'].length && (chat.length !== 1 || !isPristine)) {
-        delete chat[chat.length - 1].gen_started;
-        delete chat[chat.length - 1].gen_finished;
-        run_generate = true;
-    } else if (parseInt(chat[chat.length - 1]['swipe_id']) < chat[chat.length - 1]['swipes'].length) { //otherwise, if the id is less than the number of swipes
-        chat[chat.length - 1]['mes'] = chat[chat.length - 1]['swipes'][chat[chat.length - 1]['swipe_id']]; //load the last mes box with the latest generation
-        chat[chat.length - 1]['send_date'] = chat[chat.length - 1]?.swipe_info[chat[chat.length - 1]['swipe_id']]?.send_date || chat[chat.length - 1]['send_date']; //update send date
-        chat[chat.length - 1]['extra'] = structuredClone(chat[chat.length - 1].swipe_info[chat[chat.length - 1]['swipe_id']]?.extra || chat[chat.length - 1].extra || []);
-        run_swipe_right = true; //then prepare to do normal right swipe to show next message
-    }
+            if (power_user.show_swipes_for_all_messages) {
+                //Allow edits to user messages before generation. Else trigger a swipe generation.
+                if (chat[mesId].is_user || mesId === 0) {
 
-    const currentMessage = $('#chat').children().filter(`[mesid="${chat.length - 1}"]`);
-    let this_div = currentMessage.find('.swipe_right');
-    let this_mes_div = this_div.parent().parent();
+                    //Start edit.
+                    this_mes_div.find('.mes_edit').trigger('click');
+                    let result = await waitForClick(['.mes_edit_done', '.mes_edit_cancel', '.mes_edit_delete'], this_mes_div);
+                    if (result.includes('mes_edit_done')) {
+                        let mes_edited = this_mes_div.find('.mes_edit_done');
+                        await messageEditDone(mes_edited);
 
-    if (chat[chat.length - 1]['swipe_id'] > chat[chat.length - 1]['swipes'].length) { //if we swipe right while generating (the swipe ID is greater than what we are viewing now)
-        chat[chat.length - 1]['swipe_id'] = chat[chat.length - 1]['swipes'].length; //show that message slot (will be '...' while generating)
-    }
-    if (run_generate) {               //hide swipe arrows while generating
-        this_div.css('display', 'none');
-    }
-    // handles animated transitions when swipe right, specifically height transitions between messages
-    if (run_generate || run_swipe_right) {
-        let this_mes_block = this_mes_div.find('.mes_block .mes_text');
-        const this_mes_div_height = this_mes_div[0].scrollHeight;
-        const this_mes_block_height = this_mes_block[0].scrollHeight;
+                        updateSwipeCounter(mesId);
 
-        this_mes_div.children('.swipe_left').css('display', 'flex');
-        this_mes_div.children('.mes_block').transition({        // this moves the div back and forth
-            x: '-' + swipe_range,
-            duration: animation_duration > 0 ? swipe_duration : 0,
-            easing: animation_easing,
-            queue: false,
-            complete: async function () {
-                const is_animation_scroll = ($('#chat').scrollTop() >= ($('#chat').prop('scrollHeight') - $('#chat').outerHeight()) - 10);
-                //console.log(parseInt(chat[chat.length-1]['swipe_id']));
-                //console.log(chat[chat.length-1]['swipes'].length);
-                const swipeMessage = $('#chat').find('[mesid="' + (chat.length - 1) + '"]');
-                if (run_generate && parseInt(chat[chat.length - 1]['swipe_id']) === chat[chat.length - 1]['swipes'].length) {
-                    //shows "..." while generating
-                    swipeMessage.find('.mes_text').html('...');
-                    // resets the timer
-                    swipeMessage.find('.mes_timer').html('');
-                    swipeMessage.find('.tokenCounterDisplay').text('');
-                    updateReasoningUI(swipeMessage, { reset: true });
-                } else {
-                    //console.log('showing previously generated swipe candidate, or "..."');
-                    //console.log('onclick right swipe calling addOneMessage');
-                    addOneMessage(chat[chat.length - 1], { type: 'swipe' });
+                        const lastMesId = Number(chatElement.children().last().attr('mesid'));
+                        await deleteMessages(mesId + 1, lastMesId);
+                        await redisplayChat(chat, mesId);
 
-                    if (power_user.message_token_count_enabled) {
-                        if (!chat[chat.length - 1].extra) {
-                            chat[chat.length - 1].extra = {};
-                        }
-
-                        const tokenCountText = (chat[chat.length - 1]?.extra?.reasoning || '') + chat[chat.length - 1].mes;
-                        const tokenCount = await getTokenCountAsync(tokenCountText, 0);
-                        chat[chat.length - 1]['extra']['token_count'] = tokenCount;
-                        swipeMessage.find('.tokenCounterDisplay').text(`${tokenCount}t`);
+                        run_generate = false;
+                        run_swipe = false;
+                        Generate('normal');
+                    }
+                    //Cancel swipe.
+                    else {
+                        chat[mesId]['swipe_id'] = original_swipe_id;
                     }
                 }
-                let new_height = this_mes_div_height - (this_mes_block_height - this_mes_block[0].scrollHeight);
-                if (new_height < 103) new_height = 103;
+            } else {
+                delete chat[mesId].gen_started;
+                delete chat[mesId].gen_finished;
+                run_generate = true;
+                //hide swipe arrows while generating
+                this_mes_div.find('.swipe_right').css('display', 'none');
+            }
+        } else if (parseInt(chat[mesId]['swipe_id']) < chat[mesId]['swipes'].length) { //otherwise, if the id is less than the number of swipes
+
+            this_mes_div.css('height', this_mes_div_height);
+
+            run_swipe = true; //then prepare to do normal right swipe to show next message
+        }
+
+        if (chat[mesId]['swipe_id'] > chat[mesId]['swipes'].length) { //if we swipe right while generating (the swipe ID is greater than what we are viewing now)
+            chat[mesId]['swipe_id'] = chat[mesId]['swipes'].length; //show that message slot (will be '...' while generating)
+        }
+
+        // handles animated transitions when swipe right, specifically height transitions between messages
+        if (run_generate || run_swipe) {
+
+            if (power_user.show_swipes_for_all_messages) {
+
+                //Get chat after the swipe.
+                let stick = getStickFromTree(chatTree, chat, mesId);
+
+                //When editing user messages, the length is zero.
+                if (stick.length == 0) {
+                    //Simply Subsequent logic.
+                    stick[0] = chat[mesId];
+                }
+                //Re-apply the swipe.
+                else {
+                    stick[0]['swipe_id'] = chat[mesId]['swipe_id'];
+                }
+
+                //Update chat.
+                await spliceStickToChat(stick, chat, mesId);
+                await redisplayChat(chat, mesId);
+            }
+
+            updateSwipeCounter(mesId);
+
+            //Select messages after mesId.
+            const swiped_messages_div  = chatElement.children().filter((index, div) => {
+                const $div = $(div);
+                return Number($div.attr('mesid')) >= mesId;
+            });
+            const swiped_elements_div = swiped_messages_div.children('.mes_block, .mesAvatarWrapper');
 
 
-                this_mes_div.animate({ height: new_height + 'px' }, {
-                    duration: 0, //used to be 100
-                    queue: false,
-                    progress: function () {
-                        // Scroll the chat down as the message expands
-                        if (is_animation_scroll) $('#chat').scrollTop($('#chat')[0].scrollHeight);
-                    },
-                    complete: function () {
-                        this_mes_div.css('height', 'auto');
-                        // Scroll the chat down to the bottom once the animation is complete
-                        if (is_animation_scroll) $('#chat').scrollTop($('#chat')[0].scrollHeight);
-                    },
+            this_mes_div.children('.swipe_left').css('display', 'flex ');
+
+            //Deepseek-V3.1
+            // Helper function to convert transition to promise
+            const transitionPromise = (element, properties) => {
+                return new Promise((resolve) => {
+                    element.transition({
+                        ...properties,
+                        complete: resolve,
+                    });
                 });
-                this_mes_div.children('.mes_block').transition({
+            };
+
+            //Swipe out.
+            await Promise.all([
+                transitionPromise(swiped_elements_div, {        // this moves the div back and forth
                     x: swipe_range,
+                    duration: animation_duration > 0 ? swipe_duration : 0,
+                    easing: animation_easing,
+                    queue: false,
+                }),
+            ]);
+
+            const is_animation_scroll = (chatElement.scrollTop() >= (chatElement.prop('scrollHeight') - chatElement.outerHeight()) - 10);
+
+            if (run_generate && parseInt(chat[mesId]['swipe_id']) === chat[mesId]['swipes'].length) {
+                //shows "..." while generating
+                this_mes_div.find('.mes_text').html('...');
+                // resets the timer
+                this_mes_div.find('.mes_timer').html('');
+                this_mes_div.find('.tokenCounterDisplay').text('');
+                updateReasoningUI(this_mes_div, { reset: true });
+            } else {
+                //console.log('showing previously generated swipe candidate, or "..."');
+                //console.log('onclick right swipe calling addOneMessage');
+
+                //Only scroll when swiping the last message.
+                const scroll = ( mesId == chat.length - 1 );
+                addOneMessage(chat[mesId], { type: 'swipe', forceId: mesId, scroll: scroll });
+
+                if (power_user.message_token_count_enabled) {
+                    if (!chat[mesId].extra) {
+                        chat[mesId].extra = {};
+                    }
+
+                    const tokenCountText = (chat[mesId]?.extra?.reasoning || '') + chat[mesId].mes;
+                    const tokenCount = await getTokenCountAsync(tokenCountText, 0);
+                    chat[mesId]['extra']['token_count'] = tokenCount;
+                    this_mes_div.find('.tokenCounterDisplay').text(`${tokenCount}t`);
+                }
+            }
+            let new_height = this_mes_div_height - (this_mes_text_height - this_mes_text[0].scrollHeight);
+            if (new_height < 103) new_height = 103;
+
+            //Expand generating message.
+            this_mes_div.animate({ height: new_height + 'px' }, {
+                duration: 0, //used to be 100
+                queue: false,
+                progress: function () {
+                    // Scroll the chat down as the message expands
+
+                    if (is_animation_scroll) chatElement.scrollTop(chatElement[0].scrollHeight);
+                },
+                complete: function () {
+                    this_mes_div.css('height', 'auto');
+                    // Scroll the chat down to the bottom once the animation is complete
+                    if (is_animation_scroll) chatElement.scrollTop(chatElement[0].scrollHeight);
+                },
+            });
+
+            //Jump to the opposite side.
+            await Promise.all([
+                transitionPromise(swiped_elements_div, {
+                    x: -swipe_range,
                     duration: 0,
                     easing: animation_easing,
                     queue: false,
-                    complete: function () {
-                        this_mes_div.children('.mes_block').transition({
-                            x: '0px',
-                            duration: animation_duration > 0 ? swipe_duration : 0,
-                            easing: animation_easing,
-                            queue: false,
-                            complete: async function () {
-                                appendMediaToMessage(chat[chat.length - 1], swipeMessage);
-                                await eventSource.emit(event_types.MESSAGE_SWIPED, (chat.length - 1));
-                                if (run_generate && !is_send_press && parseInt(chat[chat.length - 1]['swipe_id']) === chat[chat.length - 1]['swipes'].length) {
-                                    console.debug('caught here 2');
-                                    is_send_press = true;
-                                    await Generate('swipe');
-                                } else {
-                                    if (parseInt(chat[chat.length - 1]['swipe_id']) !== chat[chat.length - 1]['swipes'].length) {
-                                        saveChatDebounced();
-                                    }
-                                }
-                            },
-                        });
-                    },
-                });
-            },
-        });
-        this_mes_div.children('.avatar').transition({ // moves avatar along with swipe
-            x: '-' + swipe_range,
-            duration: animation_duration > 0 ? swipe_duration : 0,
-            easing: animation_easing,
-            queue: false,
-            complete: function () {
-                this_mes_div.children('.avatar').transition({
-                    x: swipe_range,
-                    duration: 0,
-                    easing: animation_easing,
-                    queue: false,
-                    complete: function () {
-                        this_mes_div.children('.avatar').transition({
-                            x: '0px',
-                            duration: animation_duration > 0 ? swipe_duration : 0,
-                            easing: animation_easing,
-                            queue: false,
-                            complete: function () {
+                }),
+            ]);
 
-                            },
-                        });
-                    },
-                });
-            },
-        });
+            appendMediaToMessage(chat[mesId], this_mes_div);
+            await eventSource.emit(event_types.MESSAGE_SWIPED, (mesId));
+            if (run_generate && !is_send_press && parseInt(chat[mesId]['swipe_id']) === chat[mesId]['swipes'].length) {
+                console.debug('caught here 2');
+                is_send_press = true;
+                Generate('swipe');
+            } else {
+                if (parseInt(chat[mesId]['swipe_id']) !== chat[mesId]['swipes'].length) {
+                    saveChatDebounced();
+                }
+            }
+
+            //Swipe in.
+            await Promise.all([
+                transitionPromise(swiped_elements_div, {
+                    x: '0px',
+                    duration: animation_duration > 0 ? swipe_duration : 0,
+                    easing: animation_easing,
+                    queue: false }),
+            ]);
+        }
     }
+    //Lower Bound.
+    if (chat[mesId]?.['swipe_id'] < 0) {
+        chat[mesId]['swipe_id'] = 0;
+    }
+    //Fallback.
+    updateSwipeCounter(mesId);
+}
+
+/**
+ * DEPRECATED
+ * Handles the swipe to the left event.
+ * @param {JQuery.Event} _event Event.
+ * @param {object} params Additional parameters.
+ * @param {string} [params.source] The source of the swipe event.
+ * @param {boolean} [params.repeated] Is the swipe event repeated.
+ * @param {object} [params.message] The chat message to swipe.
+ */
+export function swipe_left(_event, { source, repeated, message } = {}) {
+    swipe.call(this, _event, false, { source:source, repeated:repeated, message:message });
+}
+
+/**
+ * DEPRECATED
+ * Handles the swipe to the right event.
+ * @param {JQuery.Event} [_event] Event.
+ * @param {object} params Additional parameters.
+ * @param {string} [params.source] The source of the swipe event.
+ * @param {boolean} [params.repeated] Is the swipe event repeated.
+ * @param {object} [params.message] The chat message to swipe.
+ */
+//MARK: swipe_right
+export function swipe_right(_event = null, { source, repeated, message } = {}) {
+    swipe.call(this, _event, true, { source:source, repeated:repeated, message:message });
 }
 
 /**
@@ -8974,6 +9125,7 @@ export async function doNewChat({ deleteCurrentChat = false } = {}) {
     await waitUntilCondition(() => !isChatSaving, debounce_timeout.extended, 10);
     await clearChat();
     chat.length = 0;
+    setChatTree({});
 
     chat_file_for_del = getCurrentChatDetails()?.sessionName;
 
@@ -9094,6 +9246,7 @@ export async function closeCurrentChat() {
         await waitUntilCondition(() => !isChatSaving, debounce_timeout.extended, 10);
         await clearChat();
         chat.length = 0;
+        setChatTree({});
         resetSelectedGroup();
         setCharacterId(undefined);
         setCharacterName('');
@@ -9485,9 +9638,8 @@ jQuery(async function () {
 
     ///// SWIPE BUTTON CLICKS ///////
 
-    //limit swiping to only last message clicks
-    $(document).on('click', '.last_mes .swipe_right', swipe_right);
-    $(document).on('click', '.last_mes .swipe_left', swipe_left);
+    $(document).on('click', '.swipe_right', swipe_right);
+    $(document).on('click', '.swipe_left', swipe_left);
 
     initCharacterSearch();
 
@@ -10066,15 +10218,15 @@ jQuery(async function () {
         });
 
         if (this_del_mes >= 0) {
-            $(`.mes[mesid="${this_del_mes}"]`).nextAll('div').remove();
-            $(`.mes[mesid="${this_del_mes}"]`).remove();
+            chatElement.find(`.mes[mesid="${this_del_mes}"]`).nextAll('div').remove();
+            chatElement.find(`.mes[mesid="${this_del_mes}"]`).remove();
             chat.length = this_del_mes;
             chat_metadata['tainted'] = true;
             await saveChatConditional();
             chatElement.scrollTop(chatElement[0].scrollHeight);
             await eventSource.emit(event_types.MESSAGE_DELETED, chat.length);
-            $('#chat .mes').removeClass('last_mes');
-            $('#chat .mes').last().addClass('last_mes');
+            chatElement.find('.mes').removeClass('last_mes');
+            chatElement.find('.mes').last().addClass('last_mes');
         } else {
             console.log('this_del_mes is not >= 0, not deleting');
         }
@@ -10179,9 +10331,8 @@ jQuery(async function () {
                 return;
             }*/
 
-            let chatScrollPosition = $('#chat').scrollTop();
             if (this_edit_mes_id !== undefined) {
-                let mes_edited = $(`#chat [mesid="${this_edit_mes_id}"]`).find('.mes_edit_done');
+                let mes_edited = chatElement.find(`[mesid="${this_edit_mes_id}"]`).find('.mes_edit_done');
                 if (Number(edit_mes_id) == chat.length - 1) { //if the generating swipe (...)
                     let run_edit = true;
                     if (chat[edit_mes_id]['swipe_id'] !== undefined) {
@@ -10195,55 +10346,9 @@ jQuery(async function () {
                 }
                 await messageEditDone(mes_edited);
             }
-            $(this).closest('.mes_block').find('.mes_text').empty();
-            $(this).closest('.mes_block').find('.mes_buttons').css('display', 'none');
-            $(this).closest('.mes_block').find('.mes_edit_buttons').css('display', 'inline-flex');
             var edit_mes_id = $(this).closest('.mes').attr('mesid');
-            this_edit_mes_id = edit_mes_id;
 
-            // Also edit reasoning, if it exists
-            const reasoningEdit = $(this).closest('.mes_block').find('.mes_reasoning_edit:visible');
-            if (reasoningEdit.length > 0) {
-                reasoningEdit.trigger('click');
-            }
-
-            var text = chat[edit_mes_id]['mes'];
-            if (chat[edit_mes_id]['is_user']) {
-                this_edit_mes_chname = name1;
-            } else if (chat[edit_mes_id]['force_avatar']) {
-                this_edit_mes_chname = chat[edit_mes_id]['name'];
-            } else {
-                this_edit_mes_chname = name2;
-            }
-            if (power_user.trim_spaces) {
-                text = text.trim();
-            }
-            $(this)
-                .closest('.mes_block')
-                .find('.mes_text')
-                .append(
-                    '<textarea id=\'curEditTextarea\' class=\'edit_textarea mdHotkeys\'></textarea>',
-                );
-            $('#curEditTextarea').val(text);
-            let edit_textarea = $(this)
-                .closest('.mes_block')
-                .find('.edit_textarea');
-            if (!cssAutofit) {
-                edit_textarea.height(0);
-                edit_textarea.height(edit_textarea[0].scrollHeight);
-            }
-            edit_textarea.trigger('focus');
-            const textAreaElement = /** @type {HTMLTextAreaElement} */ (edit_textarea[0]);
-            // Sets the cursor at the end of the text
-            textAreaElement.setSelectionRange(
-                String(edit_textarea.val()).length,
-                String(edit_textarea.val()).length,
-            );
-            if (Number(this_edit_mes_id) === chat.length - 1) {
-                $('#chat').scrollTop(chatScrollPosition);
-            }
-
-            updateEditArrowClasses();
+            await messageEdit(edit_mes_id);
         }
     });
 
@@ -10358,7 +10463,7 @@ jQuery(async function () {
 
         hideSwipeButtons();
         const targetId = Number(this_edit_mes_id) - 1;
-        const target = $(`#chat .mes[mesid="${targetId}"]`);
+        const target = chatElement.find(`.mes[mesid="${targetId}"]`);
         const root = $(this).closest('.mes');
 
         if (root.length === 0 || target.length === 0) {
@@ -10387,7 +10492,7 @@ jQuery(async function () {
 
         hideSwipeButtons();
         const targetId = Number(this_edit_mes_id) + 1;
-        const target = $(`#chat .mes[mesid="${targetId}"]`);
+        const target = chatElement.find(`.mes[mesid="${targetId}"]`);
         const root = $(this).closest('.mes');
 
         if (root.length === 0 || target.length === 0) {
@@ -10820,7 +10925,7 @@ jQuery(async function () {
                 return;
             }
             if (isEditVisible && power_user.auto_save_msg_edits === true) {
-                $(`#chat .mes[mesid="${this_edit_mes_id}"] .mes_edit_done`).trigger('click');
+                chatElement.find(`.mes[mesid="${this_edit_mes_id}"] .mes_edit_done`).trigger('click');
                 closeMessageEditor('reasoning');
                 $('#send_textarea').trigger('focus');
                 return;
